@@ -7,7 +7,7 @@ buildscript {
     }
     dependencies {
         // Disamakan dengan Gradle 9.6 dan JDK 25 yang terpasang; AGP 9 sudah menyertakan dukungan Kotlin.
-        classpath 'com.android.tools.build:gradle:9.4.1'
+        classpath "com.android.tools.build:gradle:${gradle.ext.cbtAndroidGradlePluginVersion}"
     }
 }
 

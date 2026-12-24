@@ -27,7 +27,7 @@ export function writeSchoolLetterhead(sheet: ExcelJS.Worksheet, logo: 'smpip' | 
     for (let column = 2; column <= lastColumn; column++) {
         sheet.getCell(4, column).border = { bottom: { style: 'double', color: { argb: schoolBlue } } };
     }
-    const filename = path.resolve(__dirname, '../../src/assets', isSmaip ? 'Logo_smaip.png' : 'logo_smpip.png');
+    const filename = path.resolve(__dirname, '../assets', isSmaip ? 'Logo_smaip.png' : 'logo_smpip.png');
     if (!fs.existsSync(filename)) {
         console.warn('[EXCEL WARNING] File logo tidak ditemukan di: ' + filename);
         return;
