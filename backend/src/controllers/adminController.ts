@@ -122,13 +122,13 @@ async function removeKelas(ids: unknown, res: Response, single = false) {
             return tx.kelas.deleteMany({ where: { id: { in: targetIds } } });
         }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
-        if ('occupied' in result) {
+        if ('occupied' in result && result.occupied) {
             const names = result.occupied.map(kelas => kelas.namaKelas).join(', ');
             return res.status(single ? 400 : 409).json({
                 message: `Kelas berikut masih memiliki siswa: ${names}. Pindahkan atau hapus siswanya, atau keluarkan kelas tersebut dari pilihan.`
             });
         }
-        if ('used' in result) {
+        if ('used' in result && result.used) {
             return res.status(409).json({
                 message: 'Kelas berikut masih memiliki ujian: ' + result.used.map(kelas => kelas.namaKelas).join(', ') +
                     '. Kelas tidak dihapus agar ujian dan nilainya tidak ikut hilang. Hapus draf ujiannya, atau biarkan kelas ini.'
