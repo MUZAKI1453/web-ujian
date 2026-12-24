@@ -1,6 +1,10 @@
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { mkdirSync } = require('node:fs');
+
+// Paket Hostinger membatasi 120 proses untuk seluruh akun dan setiap thread dihitung. Mesin Prisma membuka satu thread
+// per inti CPU server, jadi beberapa aplikasi yang menyala bersamaan bisa menghabiskan jatah itu dan gagal.
+process.env.TOKIO_WORKER_THREADS ??= '2';
 const { PrismaClient } = require('@prisma/client');
 
 async function start() {

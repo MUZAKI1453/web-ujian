@@ -68,7 +68,7 @@ Uji beban: lihat `docs/uji-beban.md` (`npm run uji-beban:siapkan`, `uji-beban:ja
 
 ## Aplikasi di Hostinger
 
-`deploy/start-hostinger.cjs` mengisi `TRUST_PROXY=1` bila belum diatur, menjalankan migrasi, lalu membuka alamat situs sendiri tiap empat menit agar aplikasi tidak dihentikan saat sepi. Nama situs diambil dari folder `domains/`, atau dari `SITUS_HOST` bila diisi.
+`deploy/start-hostinger.cjs` mengisi `TRUST_PROXY=1` dan `TOKIO_WORKER_THREADS=2` bila belum diatur (paket Hostinger membatasi 120 proses, termasuk thread, untuk semua situs), menjalankan migrasi, lalu membuka alamat situs sendiri tiap empat menit agar aplikasi tidak dihentikan saat sepi. Nama situs diambil dari folder `domains/`, atau dari `SITUS_HOST` bila diisi.
 
 ## Cadangan database di Hostinger
 
