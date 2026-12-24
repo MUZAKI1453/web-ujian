@@ -84,13 +84,19 @@ export const loginUser = async (req: Request, res: Response) => {
         }
 
         // 2. Cek kecocokan password menggunakan bcrypt.compare
-        // Password siswa buatan sekolah selalu huruf besar; terima juga ketikan huruf kecil atau berspasi.
-        const typed = user.role === 'siswa' && user.sandiSiswa ? normalizeStudentPassword(password) : password;
+        // Password buatan sistem selalu huruf besar; terima juga ketikan huruf kecil atau berspasi.
+        const typed = user.sandiSiswa ? normalizeStudentPassword(password) : password;
         const match = await bcrypt.compare(typed, user.password);
 
         if (!match) {
             writeAudit(req, { aksi: 'login-gagal', status: 401, pelakuId: user.id, pelaku: user.username, peran: user.role });
             return res.status(401).json({ status: 'ERROR', message: 'NIS / NIP atau password salah!' });
+        }
+
+        // NIP diketahui banyak orang, jadi tidak lagi berlaku sebagai password guru, termasuk pada akun lama.
+        if (user.role === 'guru' && password === user.username) {
+            writeAudit(req, { aksi: 'login-gagal', status: 403, pelakuId: user.id, pelaku: user.username, peran: user.role });
+            return res.status(403).json({ status: 'ERROR', message: 'NIP tidak lagi berlaku sebagai password. Minta admin membuatkan password awal untuk akun Anda.' });
         }
 
         releaseAttempt(pairKey);
@@ -113,7 +119,8 @@ export const loginUser = async (req: Request, res: Response) => {
         }
         // Siswa dengan password buatan sekolah tidak diminta mengganti password.
         const passwordSekolah = user.role === 'siswa' && user.sandiSiswa !== null;
-        const passwordBawaan = !passwordSekolah && isDefaultPassword(user, password);
+        // Password awal guru dari admin hanya untuk login pertama.
+        const passwordBawaan = !passwordSekolah && (user.sandiSiswa !== null || isDefaultPassword(user, password));
         const token = signToken(user, sesiLogin, passwordBawaan);
         writeAudit(req, { aksi: 'login', status: 200, pelakuId: user.id, pelaku: user.username, peran: user.role });
 
@@ -147,8 +154,12 @@ export const changePassword = async (req: Request, res: Response) => {
         if (user?.role === 'siswa' && user.sandiSiswa !== null) {
             return res.status(403).json({ message: 'Password siswa diatur sekolah. Hubungi guru atau pengawas bila perlu diganti.' });
         }
-        if (!user || Buffer.byteLength(passwordLama) > 72 || !(await bcrypt.compare(passwordLama, user.password))) {
+        const lama = user?.sandiSiswa ? normalizeStudentPassword(passwordLama) : passwordLama;
+        if (!user || Buffer.byteLength(passwordLama) > 72 || !(await bcrypt.compare(lama, user.password))) {
             return res.status(400).json({ message: 'Password lama salah.' });
+        }
+        if (user.sandiSiswa && normalizeStudentPassword(passwordBaru) === lama) {
+            return res.status(400).json({ message: 'Password baru harus berbeda dari password awal.' });
         }
         const lower = passwordBaru.toLowerCase();
         if (!/[a-z]/i.test(passwordBaru) || !/\d/.test(passwordBaru)) {
@@ -160,7 +171,7 @@ export const changePassword = async (req: Request, res: Response) => {
         const sesiLogin = randomUUID();
         const result = await prisma.user.updateMany({
             where: { id: user.id, password: user.password },
-            data: { password: await bcrypt.hash(passwordBaru, 10), sesiLogin }
+            data: { password: await bcrypt.hash(passwordBaru, 10), sandiSiswa: null, sesiLogin }
         });
         if (!result.count) return res.status(409).json({ message: 'Password sudah berubah. Coba lagi.' });
         writeAudit(req, { aksi: 'ganti-password', status: 200, pelakuId: user.id, pelaku: user.username, peran: user.role });

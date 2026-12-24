@@ -16,6 +16,7 @@ import {
     resetAccountPassword,
 
     getGuru,
+    getInitialPasswords,
     createGuru,
     updateGuru,
     deleteGuru,
@@ -69,6 +70,7 @@ router.delete('/siswa/:id', deleteSiswa);
 // Guru (CRUD Manual)
 router.get('/guru/template', downloadTemplate('guru'));
 router.post('/guru/import', uploadExcel.single('file_excel'), importUsers('guru'));
+router.get('/guru/password-awal', getInitialPasswords);
 router.get('/guru', getGuru);
 router.post('/guru', createGuru);
 router.put('/guru/:id', updateGuru);

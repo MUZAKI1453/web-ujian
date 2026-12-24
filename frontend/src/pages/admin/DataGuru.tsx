@@ -7,6 +7,7 @@ import SuccessDialog from '../../components/SuccessDialog';
 import AlertDialog from '../../components/AlertDialog';
 import React, { useEffect, useState } from 'react';
 import api from '../../services/api';
+import InitialPasswordsDialog from '../../components/InitialPasswordsDialog';
 import AccountToolbar from '../../components/AccountToolbar';
 import AccountImportDialog from '../../components/AccountImportDialog';
 import { GraduationCap, Plus, Edit3, Trash2, Search, BookOpen, X, KeyRound } from 'lucide-react';
@@ -30,6 +31,7 @@ interface Guru {
     id: number;
     username: string; // NIP
     nama: string;
+    sandiAwal?: boolean;
     pengampu?: {
         id: number;
         mapel: Mapel;
@@ -37,7 +39,7 @@ interface Guru {
     }[];
 }
 
-export default function DataGuru() {
+export default function DataGuru({ schoolName }: { schoolName: string }) {
     const [guruList, setGuruList] = useState<Guru[]>([]);
     const [mapelList, setMapelList] = useState<Mapel[]>([]);
     const [kelasList, setKelasList] = useState<Kelas[]>([]);
@@ -48,6 +50,7 @@ export default function DataGuru() {
     // State Modal Form (Tambah / Edit)
     const [deleteIds, setDeleteIds] = useState<number[]>([]);
     const [resetTarget, setResetTarget] = useState<Guru | null>(null);
+    const [showPasswords, setShowPasswords] = useState(false);
     const [selectedIds, setSelectedIds] = useState<number[]>([]);
     const [showModal, setShowModal] = useState(false);
     const [isEdit, setIsEdit] = useState(false);
@@ -158,11 +161,11 @@ export default function DataGuru() {
         };
 
         if (isEdit && selectedId !== null) {
-            api.put<{ message: string }>(`/admin/guru/${selectedId}`, payload)
+            api.put<{ message: string; password?: string }>(`/admin/guru/${selectedId}`, payload)
                 .then(({ data }) => {
                     setShowModal(false);
                     fetchData();
-                    setSuccessMessage(data.message);
+                    setSuccessMessage(data.message + (data.password ? ` Password awal: ${data.password}` : ''));
                 })
                 .catch((err) => {
                     const msg = err.response?.data?.message || 'Gagal memperbarui guru';
@@ -170,11 +173,11 @@ export default function DataGuru() {
                     setErrorMessage(msg);
                 });
         } else {
-            api.post('/admin/guru', payload)
-                .then(() => {
+            api.post<{ password: string }>('/admin/guru', payload)
+                .then(({ data }) => {
                     setShowModal(false);
                     fetchData();
-                    setSuccessMessage('Data guru baru berhasil ditambahkan.');
+                    setSuccessMessage(`Data guru baru berhasil ditambahkan. Password awal: ${data.password}. Sampaikan langsung kepada guru; password ini wajib diganti saat login pertama.`);
                 })
                 .catch((err) => {
                     const msg = err.response?.data?.message || 'Gagal menambah guru';
@@ -201,7 +204,7 @@ export default function DataGuru() {
                 setShowImportModal(false);
                 setImportFile(null);
                 fetchData();
-                setSuccessMessage(res.data.message || 'Import data guru berhasil!');
+                setSuccessMessage((res.data.message || 'Import data guru berhasil!') + '\nPassword awal tiap guru ada di tombol Password Awal.');
             })
             .catch((err) => setErrorMessage(err.response?.data?.message || 'Gagal mengimpor data.'));
     };
@@ -252,6 +255,8 @@ export default function DataGuru() {
                     onDelete={() => setDeleteIds(visibleSelected)}
                     onImport={() => { setImportFile(null); setShowImportModal(true); }}
                     onAdd={handleOpenAdd}
+                    extra={guruList.some(guru => guru.sandiAwal) && <button type="button" className="ui-button ui-button-secondary" onClick={() => setShowPasswords(true)}>
+                        <KeyRound size={18} aria-hidden="true" />Password Awal</button>}
                     filter={<Select aria-label="Filter mata pelajaran guru" value={selectedMapelFilter}
                             onValueChange={event => setSelectedMapelFilter(event)} className="ui-input w-full appearance-none pr-9">
                             <option value="">Semua Mapel</option>
@@ -322,7 +327,7 @@ export default function DataGuru() {
                                             <button
                                                 onClick={() => setResetTarget(item)}
                                                 className="ui-button ui-button-secondary ui-icon-button"
-                                                title="Reset Password ke NIP"
+                                                title="Reset Password"
                                                 aria-label={'Reset password ' + item.nama}
                                             >
                                                 <KeyRound size={16} />
@@ -345,9 +350,11 @@ export default function DataGuru() {
                 </div>
             </div>
 
+            {showPasswords && <InitialPasswordsDialog schoolName={schoolName} onClose={() => setShowPasswords(false)} />}
+
             {/* Dialog Konfirmasi Reset Password */}
             {resetTarget && <ResetAccountPasswordDialog role="guru" account={resetTarget}
-                onClose={() => setResetTarget(null)} onSuccess={setSuccessMessage} />}
+                onClose={() => setResetTarget(null)} onSuccess={message => { setSuccessMessage(message); fetchData(); }} />}
 
             {/* Dialog Konfirmasi Hapus */}
             {deleteIds.length > 0 && (
@@ -402,7 +409,7 @@ export default function DataGuru() {
                                     className="ui-input w-full border focus:border-blue-600 font-mono"
                                 />
                                 {isEdit && username && username !== guruList.find(item => item.id === selectedId)?.username && (
-                                    <p className="mt-1.5 text-sm text-slate-600">Menyimpan NIP baru akan mereset password ke NIP tersebut dan mengakhiri sesi aktif.</p>
+                                    <p className="mt-1.5 text-sm text-slate-600">Menyimpan NIP baru akan membuat password awal baru dan mengakhiri sesi aktif.</p>
                                 )}
                             </div>
                             <div>

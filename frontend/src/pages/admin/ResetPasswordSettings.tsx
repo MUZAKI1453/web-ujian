@@ -33,7 +33,7 @@ export default function ResetPasswordSettings() {
             <h2 id="reset-password-title" className="flex items-center gap-2 text-lg font-bold">
                 <UsersRound size={20} className="text-blue-600" aria-hidden="true" />Reset Password Guru
             </h2>
-            <p className="text-sm leading-relaxed text-slate-600">Kembalikan password akun guru ke NIP. Password siswa dikelola di menu Password Siswa.</p>
+            <p className="text-sm leading-relaxed text-slate-600">Buat password awal baru untuk guru yang lupa password. Guru wajib menggantinya saat login. Password siswa dikelola di menu Password Siswa.</p>
         </div>
         <label className="ui-label block min-w-0">
             Akun guru
