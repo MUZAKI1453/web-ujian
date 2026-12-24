@@ -13,6 +13,7 @@ import { examTokenMode } from './examProfiles';
 import { answersToDisplay, answersToOriginal, type ExamOrder, makeExamOrder, orderItems, orderQuestions, parseExamOrder } from './examOrder';
 import { isMatchingAnswer } from './matching';
 import { sortQuestions } from './questionOrder';
+import { lateDecision } from './lateSubmission';
 
 const router = Router();
 router.use(requireUser);
@@ -363,10 +364,13 @@ router.put('/ujian/:id/jawaban', respond(async (req, res, user) => {
         if (versi < attempt.versiJawaban) return { status: 409, code: 'VERSI', message: 'Jawaban yang lebih baru sudah tersimpan. Buka ulang ujian.' };
         const data = validatedAnswers(shape, jawaban);
         if (!data) return { status: 400, message: 'Ada jawaban dalam format yang salah.' };
-        if (now >= finish) {
-            if (antrean !== true || now > finish + 300000 || versi <= attempt.versiJawaban) {
-                return { status: 409, code: 'HABIS', message: 'Waktu habis. Server memakai jawaban terakhir yang tersimpan.' };
-            }
+        const late = now < finish ? 'terima' : lateDecision({
+            now, finish, kirim: kirim === true, antrean: antrean === true, versi, versiServer: attempt.versiJawaban,
+            sama: JSON.stringify(data) === JSON.stringify(object(attempt.jawabanTersimpan))
+        });
+        if (late === 'habis') return { status: 409, code: 'HABIS', message: 'Waktu habis. Server memakai jawaban terakhir yang tersimpan.' };
+        if (late === 'tersimpan') return { status: 200, state: 'saved', versi, ...security };
+        if (late === 'tinjau') {
             await tx.pengerjaanUjian.update({ where: { id: attemptId }, data: { kirimanOffline: data, diterimaOffline: new Date(now), versiJawaban: versi } });
             return { status: 200, state: 'review', versi, ...security };
         }

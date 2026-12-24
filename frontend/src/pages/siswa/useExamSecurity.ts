@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { violationLimit } from './attemptStore';
 import { fullscreenAvailable, nativeApp } from '../../services/nativeApp';
 import type { LocalAttempt, SecurityEvent } from './attemptStore';
+import { isSplitScreen } from './splitScreen';
 
 export const violationLabels: Record<SecurityEvent['reason'], string> = {
     'tab-hidden': 'Tab ujian ditinggalkan',
@@ -114,8 +115,8 @@ export default function useExamSecurity(current: MutableRefObject<LocalAttempt>,
         const resize = () => {
             clearTimeout(resizeTimer);
             resizeTimer = setTimeout(() => {
-                // Width only: a mobile keyboard may reduce height and must not count.
-                if (window.screen.width >= 600 && window.innerWidth < window.screen.width * 0.8) record('split-screen');
+                if (isSplitScreen({ screenWidth: window.screen.width, screenHeight: window.screen.height, innerWidth: window.innerWidth, innerHeight: window.innerHeight,
+                    outerWidth: window.outerWidth, outerHeight: window.outerHeight })) record('split-screen');
             }, 800);
         };
         const contextMenu = (event: Event) => { if (armed.current) { event.preventDefault(); record('context-menu'); } };

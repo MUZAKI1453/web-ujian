@@ -1,10 +1,9 @@
 import { Prisma } from '@prisma/client';
 import { Request, Response } from 'express';
-import { randomUUID } from 'node:crypto';
 import prisma from '../config/db';
-import bcrypt from 'bcrypt';
 import { compareNames, sortByName } from './displayOrder';
-import { newStudentCredentials } from '../routes/studentAccounts';
+import { newStudentCredentials, newTeacherCredentials, readStudentPassword } from '../routes/studentAccounts';
+import { writeAudit } from '../middleware/audit';
 
 // Rincian kesalahan hanya dicatat di server; klien menerima pesan umum.
 function serverError(res: Response, error: unknown) {
@@ -15,10 +14,6 @@ function serverError(res: Response, error: unknown) {
 function validDeleteIds(ids: unknown): ids is number[] {
     return Array.isArray(ids) && ids.length > 0 &&
         ids.every(id => Number.isInteger(id) && id > 0 && id <= 2147483647);
-}
-
-async function defaultCredentials(username: string) {
-    return { password: await bcrypt.hash(username, 10), sesiLogin: randomUUID() };
 }
 
 function accountChanged(res: Response) {
@@ -116,6 +111,14 @@ async function removeKelas(ids: unknown, res: Response, single = false) {
             });
             if (occupied.length) return { occupied, count: 0 };
 
+            // Menghapus kelas ikut menghapus ujian, jawaban, dan nilainya. Tolak bila masih dipakai ujian mana pun.
+            const used = await tx.kelas.findMany({
+                where: { id: { in: targetIds }, OR: [{ ujian: { some: {} } }, { ujianTujuan: { some: {} } }] },
+                select: { namaKelas: true },
+                orderBy: { namaKelas: 'asc' }
+            });
+            if (used.length) return { used, count: 0 };
+
             return tx.kelas.deleteMany({ where: { id: { in: targetIds } } });
         }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
@@ -123,6 +126,12 @@ async function removeKelas(ids: unknown, res: Response, single = false) {
             const names = result.occupied.map(kelas => kelas.namaKelas).join(', ');
             return res.status(single ? 400 : 409).json({
                 message: `Kelas berikut masih memiliki siswa: ${names}. Pindahkan atau hapus siswanya, atau keluarkan kelas tersebut dari pilihan.`
+            });
+        }
+        if ('used' in result) {
+            return res.status(409).json({
+                message: 'Kelas berikut masih memiliki ujian: ' + result.used.map(kelas => kelas.namaKelas).join(', ') +
+                    '. Kelas tidak dihapus agar ujian dan nilainya tidak ikut hilang. Hapus draf ujiannya, atau biarkan kelas ini.'
             });
         }
         if (single && result.count === 0) {
@@ -293,17 +302,32 @@ export const getGuru = async (req: Request, res: Response) => {
         const guruList = await prisma.user.findMany({
             where: { role: 'guru' },
             select: {
-                id: true, username: true, nama: true,
+                id: true, username: true, nama: true, sandiSiswa: true,
                 pengampu: {
                     include: { mapel: true, kelas: true }
                 }
             },
             orderBy: { id: 'asc' }
         });
-        res.json({ status: 'SUCCESS', data: sortByName(guruList, item => item.nama).map(guru => ({ ...guru,
+        res.json({ status: 'SUCCESS', data: sortByName(guruList, item => item.nama).map(({ sandiSiswa, ...guru }) => ({ ...guru, sandiAwal: sandiSiswa !== null,
             pengampu: [...guru.pengampu].sort((a, b) => compareNames(a.mapel.nama, b.mapel.nama) || compareNames(a.kelas.namaKelas, b.kelas.namaKelas) || a.id - b.id)
         })) });
     } catch (error: any) {
+        serverError(res, error);
+    }
+};
+
+// Password awal guru yang belum diganti, untuk dibagikan admin. Setiap pembukaan dicatat di Log Audit.
+export const getInitialPasswords = async (req: Request, res: Response) => {
+    try {
+        const rows = await prisma.user.findMany({
+            where: { role: 'guru', sandiSiswa: { not: null } },
+            select: { id: true, username: true, nama: true, sandiSiswa: true }
+        });
+        const { id, username, role } = res.locals.user;
+        writeAudit(req, { aksi: 'lihat-sandi-guru', status: 200, target: rows.length + ' guru', pelakuId: id, pelaku: username, peran: role });
+        res.json({ status: 'SUCCESS', data: sortByName(rows, item => item.nama).map(({ sandiSiswa, ...item }) => ({ ...item, password: readStudentPassword(sandiSiswa) })) });
+    } catch (error) {
         serverError(res, error);
     }
 };
@@ -355,13 +379,13 @@ export const createGuru = async (req: Request, res: Response) => {
             return res.status(400).json({ status: 'WARNING', message: 'NIP guru sudah terdaftar!' });
         }
 
-        const hashedPassword = await bcrypt.hash(username, 10);
+        const credentials = await newTeacherCredentials();
         const newGuru = await prisma.$transaction(async tx => {
             await checkAssignmentConflicts(tx, assignments ?? []);
             return tx.user.create({
                 data: {
                     username,
-                    password: hashedPassword,
+                    ...credentials.data,
                     role: 'guru',
                     nama,
                     pengampu: assignments ? { create: assignments } : undefined
@@ -373,7 +397,7 @@ export const createGuru = async (req: Request, res: Response) => {
             });
         });
 
-        res.status(201).json({ status: 'SUCCESS', message: 'Guru dan penugasannya berhasil ditambahkan!', data: newGuru });
+        res.status(201).json({ status: 'SUCCESS', message: 'Guru dan penugasannya berhasil ditambahkan!', data: newGuru, password: credentials.password });
     } catch (error: any) {
         if (error instanceof AssignmentConflict) return res.status(409).json({ message: error.message });
         serverError(res, error);
@@ -410,13 +434,13 @@ export const updateGuru = async (req: Request, res: Response) => {
         }
 
         const passwordReset = !!username && username !== existingGuru.username;
-        const credentials = passwordReset ? { username, ...await defaultCredentials(username) } : {};
+        const credentials = passwordReset ? await newTeacherCredentials() : null;
         const updatedGuru = await prisma.$transaction(async tx => {
             await checkAssignmentConflicts(tx, assignments ?? [], guruIdNum);
             return tx.user.update({
                 where: { id: guruIdNum, role: 'guru', username: existingGuru.username },
                 data: {
-                    ...credentials,
+                    ...(credentials ? { username, ...credentials.data } : {}),
                     nama: nama || existingGuru.nama,
                     pengampu: assignments ? { deleteMany: {}, create: assignments } : undefined
                 },
@@ -428,9 +452,9 @@ export const updateGuru = async (req: Request, res: Response) => {
         });
 
         const message = passwordReset
-            ? 'Data guru berhasil diperbarui. Password direset ke NIP baru dan sesi aktif diakhiri.'
+            ? 'Data guru berhasil diperbarui. Password awal baru dibuat untuk NIP baru dan sesi aktif diakhiri.'
             : 'Data guru dan penugasannya berhasil diperbarui!';
-        res.json({ status: 'SUCCESS', message, data: updatedGuru });
+        res.json({ status: 'SUCCESS', message, data: updatedGuru, ...(credentials ? { password: credentials.password } : {}) });
     } catch (error: any) {
         if (error instanceof AssignmentConflict) return res.status(409).json({ message: error.message });
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') return accountChanged(res);
@@ -643,14 +667,16 @@ export function resetAccountPassword(role: 'guru') {
             }
 
             if (req.body?.username !== undefined && req.body.username !== existing.username) return accountChanged(res);
+            const credentials = await newTeacherCredentials();
             await prisma.user.update({
                 where: { id: existing.id, role, username: existing.username },
-                data: await defaultCredentials(existing.username)
+                data: credentials.data
             });
 
             res.json({
                 status: 'SUCCESS',
-                message: `Password ${existing.nama || existing.username} berhasil direset ke NIP (${existing.username}).`
+                message: `Password awal baru untuk ${existing.nama || existing.username} sudah dibuat.`,
+                password: credentials.password
             });
         } catch (error) {
             if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') return accountChanged(res);

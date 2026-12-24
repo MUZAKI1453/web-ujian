@@ -19,6 +19,13 @@ export async function newStudentCredentials() {
     return { password, data: { password: await bcrypt.hash(password, 10), sandiSiswa: sealPassword(password, key), sesiLogin: randomUUID() } };
 }
 
+// Password awal guru: acak, hanya bisa dilihat admin, dan wajib diganti guru saat login pertama.
+// Selama kolom sandiSiswa terisi pada akun guru, password awal itu belum diganti.
+export async function newTeacherCredentials() {
+    const password = generateStudentPassword(8);
+    return { password, data: { password: await bcrypt.hash(password, 10), sandiSiswa: sealPassword(password, key), sesiLogin: randomUUID() } };
+}
+
 // classIds membatasi siswa yang boleh disentuh pelaku; undefined berarti semua kelas (admin).
 export async function regenerateStudentPassword(siswaId: number, classIds?: number[]) {
     const credentials = await newStudentCredentials();

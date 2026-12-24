@@ -46,8 +46,8 @@ export default function DeleteAccountDialog({ role, ids, onClose, onDeleted }: P
     const messages: Record<Props['role'], string> = {
         siswa: 'Riwayat pengerjaan dan jawaban ujian siswa terpilih juga akan terhapus.',
         guru: 'Akun guru yang dipilih akan dihapus.',
-        kelas: 'Penugasan dan ujian terkait ikut terhapus. Jika ada kelas terpilih yang masih memiliki siswa, seluruh penghapusan dibatalkan.',
-        mapel: 'Penugasan guru, ujian, soal, jawaban, dan nilai terkait juga akan terhapus.',
+        kelas: 'Penugasan guru di kelas ini ikut terhapus. Jika ada kelas terpilih yang masih memiliki siswa atau ujian, seluruh penghapusan dibatalkan agar nilai tidak hilang.',
+        mapel: 'Penugasan guru terkait ikut terhapus. Jika ada mata pelajaran terpilih yang masih memiliki ujian, seluruh penghapusan dibatalkan.',
         'jenis-ujian': 'Jika salah satu jenis ujian sudah digunakan, seluruh penghapusan dibatalkan.'
     };
     return <ActionDialog title={`Hapus ${ids.length} ${getRoleLabel()}?`} message={messages[role]} tone="danger"

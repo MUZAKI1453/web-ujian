@@ -81,12 +81,12 @@ export default function App() {
     const brandLogo = navbarLogos[navbar.logo] || navbarLogos.smpip;
     if (!user) return <Login onLoginSuccess={(account: User) => setUser(account)} brandLogo={brandLogo} />;
 
-    // Password bawaan (NIS/NIP) wajib diganti sebelum fitur lain dapat dibuka. Server menolak permintaan lain.
+    // Password awal wajib diganti sebelum fitur lain dapat dibuka. Server menolak permintaan lain.
     if (user.passwordBawaan) return (
         <main className="ui-login flex min-h-screen w-full items-center justify-center px-4 py-8">
             <div className="w-full max-w-3xl space-y-4">
                 <div className="ui-notice ui-notice-warning">
-                    <strong>Ganti password terlebih dahulu.</strong> Akun {user.nama || user.username} masih memakai password bawaan yang mudah ditebak.
+                    <strong>Ganti password terlebih dahulu.</strong> Akun {user.nama || user.username} masih memakai password awal.
                     Isi password lama dengan password yang baru saja Anda pakai untuk masuk.
                 </div>
                 <GantiPassword onChanged={() => {
@@ -115,7 +115,7 @@ export default function App() {
         kelas: <DataKelas />,
         siswa: <DataSiswa />,
         'akun-siswa': <PasswordSiswa schoolName={navbar.text} />,
-        guru: <DataGuru />,
+        guru: <DataGuru schoolName={navbar.text} />,
         mapel: <DataMapel />,
         'jenis-ujian': <DataJenisUjian />,
         monitoring: <MonitoringUjian />,

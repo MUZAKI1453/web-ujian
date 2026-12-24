@@ -4,10 +4,10 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomInt } fr
 // tanpa 0/O dan 1/I/L, selalu memuat huruf agar tidak pernah sama dengan NIS.
 const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-export function generateStudentPassword() {
+export function generateStudentPassword(length = 6) {
     for (;;) {
         let value = '';
-        for (let index = 0; index < 6; index++) value += alphabet[randomInt(alphabet.length)];
+        for (let index = 0; index < length; index++) value += alphabet[randomInt(alphabet.length)];
         if (/[A-Z]/.test(value)) return value;
     }
 }

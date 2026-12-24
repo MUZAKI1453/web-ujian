@@ -118,7 +118,7 @@ test('unrelated database errors remain server errors without exposing Prisma det
     }
 });
 
-test('resetAccountPassword resets password to username and rotates sesiLogin', async () => {
+test('resetAccountPassword creates a random initial password, never the NIP, and rotates sesiLogin', async () => {
     const lookup = stub('findUnique', async () => ({ id: 1, username: '12345', nama: 'Guru Uji', role: 'guru' }));
     const write = stub('update', async () => ({ id: 1 }));
     try {
@@ -129,7 +129,10 @@ test('resetAccountPassword resets password to username and rotates sesiLogin', a
         assert.equal(write.mock.callCount(), 1);
         const data = (write.mock.calls[0].arguments as any[])[0].data;
         const bcrypt = await import('bcrypt');
-        assert.equal(await bcrypt.compare('12345', data.password), true);
+        assert.equal(await bcrypt.compare('12345', data.password), false);
+        assert.match(String(result.body.password), /^[A-HJKMNP-Z2-9]{8}$/);
+        assert.equal(await bcrypt.compare(String(result.body.password), data.password), true);
+        assert.ok(data.sandiSiswa);
         assert.equal(typeof data.sesiLogin, 'string');
         assert.ok(data.sesiLogin.length > 10);
     } finally {
@@ -165,8 +168,9 @@ for (const role of ['siswa', 'guru'] as const) {
                         assert.equal(await bcrypt.compare(username, data.password), false);
                         assert.match(String(result.body.message), /Password baru dibuat/);
                     } else {
-                        assert.equal(await bcrypt.compare(username, data.password), true);
-                        assert.match(String(result.body.message), /Password direset/);
+                        assert.equal(await bcrypt.compare(username, data.password), false);
+                        assert.equal(await bcrypt.compare(String(result.body.password), data.password), true);
+                        assert.match(String(result.body.message), /Password awal baru dibuat/);
                     }
                 } else {
                     assert.equal(data.password, undefined);

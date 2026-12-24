@@ -15,7 +15,6 @@ export default function ResetAccountPasswordDialog({ role, account, onClose, onS
     const [pending, setPending] = useState(false);
     const [error, setError] = useState('');
     const submitting = useRef(false);
-    const idLabel = role === 'siswa' ? 'NIS' : 'NIP';
 
     async function resetPassword() {
         if (submitting.current) return;
@@ -23,10 +22,10 @@ export default function ResetAccountPasswordDialog({ role, account, onClose, onS
         setPending(true);
         setError('');
         try {
-            const { data } = await api.post<{ message: string }>(`/admin/${role}/${account.id}/reset-password`, {
+            const { data } = await api.post<{ message: string; password: string }>(`/admin/${role}/${account.id}/reset-password`, {
                 username: account.username
             });
-            onSuccess(data.message);
+            onSuccess(`${data.message} Password: ${data.password}. Sampaikan langsung kepada guru; password ini wajib diganti saat login pertama.`);
             onClose();
         } catch (err) {
             setError(isAxiosError(err) ? err.response?.data?.message || 'Gagal mereset password.' : 'Gagal mereset password.');
@@ -38,7 +37,7 @@ export default function ResetAccountPasswordDialog({ role, account, onClose, onS
 
     return <ActionDialog
         title={role === 'siswa' ? 'Reset Password Siswa?' : 'Reset Password Guru?'}
-        message={`Password akun ${account.nama || account.username} akan dikembalikan ke ${idLabel} (${account.username}). Sesi aktif akan diakhiri dan pengguna wajib mengganti password saat login kembali.`}
+        message={`Password lama ${account.nama || account.username} tidak berlaku lagi dan diganti password awal buatan sistem. Sesi aktif akan diakhiri dan pengguna wajib mengganti password saat login kembali.`}
         tone="warning"
         centered
         pending={pending}

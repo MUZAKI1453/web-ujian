@@ -289,7 +289,8 @@ export default function KerjakanUjian({ initial, storageKey, examId, title, exam
         {(storageFailed || locked) && <div className="mt-2 shrink-0 px-3 sm:px-4">
             <p role="status" className="ui-notice ui-notice-warning mx-auto max-w-6xl">
             {storageFailed ? 'Penyimpanan di perangkat gagal. Tetap buka tab dan periksa koneksi.' : !remain
-                ? 'Waktu habis. Sambungkan kembali segera. Kiriman setelah batas waktu memerlukan tinjauan guru; setelah 5 menit server memakai jawaban terakhir yang tersimpan.'
+                ? offline ? 'Waktu habis dan koneksi terputus. Sambungkan kembali segera. Perubahan yang belum tersimpan perlu ditinjau guru; setelah 5 menit server memakai jawaban terakhir yang tersimpan.'
+                    : 'Waktu habis. Jawaban sedang dikirim, tetap buka halaman ini.'
                 : offline ? 'Jawaban sedang dikirim. Sambungkan kembali dan tetap buka halaman ini.'
                 : 'Jawaban sedang dikirim.'}
             </p>

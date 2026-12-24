@@ -27,7 +27,7 @@ cp -R backend/dist "$work/backend/"
 cp -R frontend/dist "$work/frontend/"
 cp -R backend/prisma/migrations "$work/backend/prisma/"
 cp backend/prisma/schema.prisma "$work/backend/prisma/"
-cp deploy/start-hostinger.cjs "$work/"
+cp deploy/start-hostinger.cjs deploy/backup-hostinger.cjs "$work/"
 
 node - "$work" <<'JS'
 const fs = require('node:fs');
@@ -63,6 +63,6 @@ JS
     cd "$work"
     npm install --package-lock-only --ignore-scripts --no-audit --no-fund
     npm audit --omit=dev
-    zip -q -r "$archive" package.json package-lock.json start-hostinger.cjs backend frontend
+    zip -q -r "$archive" package.json package-lock.json start-hostinger.cjs backup-hostinger.cjs backend frontend
 )
 unzip -tq "$archive"

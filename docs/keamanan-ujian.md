@@ -49,7 +49,7 @@ Tidak ada perubahan pada kebijakan keamanan atau data ujian dalam pemeriksaan in
 | Sesi login siswa | Tidak ditemukan pembatasan sesi pada rute siswa yang diperiksa | Login baru mengganti sesi; permintaan dengan sesi lama ditolak |
 | Batas waktu | Berdasarkan waktu selesai jadwal, toleransi submit dua menit; durasi individual tidak digunakan di rute siswa | Deadline individual disimpan di server dan dibatasi waktu selesai sesi |
 | Jawaban | LocalStorage dan submit form | IndexedDB, sinkronisasi berkala, validasi format/versi di server, transaksi database |
-| Kiriman terlambat | POST diterima dalam toleransi jadwal | Antrean versi baru dalam lima menit ditahan untuk tinjauan guru, bukan langsung menjadi nilai |
+| Kiriman terlambat | POST diterima dalam toleransi jadwal | Diterima bila jawabannya sama dengan yang tersimpan atau tiba dalam 15 detik; selain itu, antrean versi baru dalam lima menit ditahan untuk tinjauan guru |
 | Kunci jawaban | Koreksi PG di server | Respons pengerjaan memuat teks/gambar opsi tanpa kunci; penilaian di server |
 
 ## Temuan yang perlu didahulukan

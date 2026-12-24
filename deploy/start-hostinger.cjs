@@ -41,6 +41,7 @@ async function start() {
         await prisma.$disconnect();
     }
     require('./backend/dist/server.js');
+    require('./backup-hostinger.cjs').scheduleBackups();
 }
 
 start().catch((error) => {

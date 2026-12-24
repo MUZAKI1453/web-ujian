@@ -1,11 +1,10 @@
 import { Request, Response } from 'express';
-import bcrypt from 'bcrypt';
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
 import prisma from '../config/db';
 import { readNavbarSettings } from './navbarController';
 import { summarizeImportIssues, type ImportIssue } from './importIssueSummary';
-import { newStudentCredentials } from '../routes/studentAccounts';
+import { newStudentCredentials, newTeacherCredentials } from '../routes/studentAccounts';
 import { tableBorders, tableHeaderRow, writeSchoolLetterhead, writeSchoolTableHeader } from '../excel/schoolWorkbook';
 
 const formats = {
@@ -140,7 +139,7 @@ export function importUsers(role: Role) {
                     continue;
                 }
 
-                const credentials = role === 'siswa' ? (await newStudentCredentials()).data : { password: await bcrypt.hash(username, 10) };
+                const credentials = (await (role === 'siswa' ? newStudentCredentials() : newTeacherCredentials())).data;
                 records.push({ username, nama, role, kelasId, ...credentials });
                 seen.add(username);
             }
