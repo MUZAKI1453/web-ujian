@@ -21,6 +21,8 @@ export default function useExamSecurity(current: MutableRefObject<LocalAttempt>,
     const [error, setError] = useState('');
     const [activating, setActivating] = useState(false);
     const armed = useRef(false);
+    // Setelah halaman dimuat ulang, mode ujian belum aktif sampai siswa menekan tombol. Selama itu, meninggalkan halaman tetap dicatat.
+    const watching = useRef(false);
     const incident = useRef(false);
     const lastPassive = useRef<Partial<Record<SecurityEvent['reason'], number>>>({});
     const audio = useRef<AudioContext>();
@@ -32,10 +34,10 @@ export default function useExamSecurity(current: MutableRefObject<LocalAttempt>,
     finishedRef.current = finished;
     const fullscreenSupported = fullscreenAvailable();
 
-    function record(reason: SecurityEvent['reason']) {
+    function record(reason: SecurityEvent['reason'], waiting = false) {
         const latest = current.current;
         const now = Date.now();
-        if (!armed.current || incident.current || finishedRef.current || latest.send || now + latest.offset >= latest.deadline || latest.securityWeights?.[reason] === 0) return;
+        if (!(armed.current || (waiting && watching.current)) || incident.current || finishedRef.current || latest.send || now + latest.offset >= latest.deadline || latest.securityWeights?.[reason] === 0) return;
         const security = latest.security ?? { count: 0, pending: [] };
         const interrupt = interruptsExam(reason);
         if (!interrupt && (security.pending.length >= 13 || now - (lastPassive.current[reason] ?? 0) < 10_000)) return;
@@ -47,6 +49,7 @@ export default function useExamSecurity(current: MutableRefObject<LocalAttempt>,
         if (interrupt) {
             incident.current = true;
             armed.current = false;
+            watching.current = false;
             setReady(false);
         }
         callback.current({ ...latest, send: submit || latest.send, versi: submit ? latest.versi + 1 : latest.versi,
@@ -76,6 +79,8 @@ export default function useExamSecurity(current: MutableRefObject<LocalAttempt>,
     async function activate() {
         if (activating || current.current.send || finishedRef.current) return;
         setActivating(true); setError('');
+        const wasWatching = watching.current;
+        watching.current = false;
         try {
             // Call directly from the button gesture, before any network or storage await.
             if (fullscreenSupported && !document.fullscreenElement) await document.documentElement.requestFullscreen();
@@ -94,6 +99,7 @@ export default function useExamSecurity(current: MutableRefObject<LocalAttempt>,
             setReady(true);
             window.dispatchEvent(new Event('resize'));
         } catch {
+            watching.current = wasWatching;
             setError('Mode layar penuh belum aktif. Izinkan fullscreen lalu tekan tombol di bawah.');
         } finally { setActivating(false); }
     }
@@ -102,13 +108,17 @@ export default function useExamSecurity(current: MutableRefObject<LocalAttempt>,
         clearTimeout(cleanupTimer.current);
         let blurTimer: ReturnType<typeof setTimeout> | undefined;
         let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+        let leaveTimer: ReturnType<typeof setTimeout> | undefined;
         const hidden = () => {
-            if (document.hidden) record('tab-hidden');
+            clearTimeout(leaveTimer);
+            if (document.hidden && armed.current) record('tab-hidden');
+            // Ditunda agar memuat ulang halaman, yang juga menyembunyikannya sesaat, tidak ikut tercatat.
+            else if (document.hidden) leaveTimer = setTimeout(() => { if (document.hidden) record('tab-hidden', true); }, 1500);
             else if (armed.current) { wakeLock.current = null; void requestWakeLock(); }
         };
         const blur = () => {
             clearTimeout(blurTimer);
-            blurTimer = setTimeout(() => { if (!document.hasFocus()) record('window-blur'); }, 750);
+            blurTimer = setTimeout(() => { if (!document.hasFocus()) record('window-blur', true); }, armed.current ? 750 : 1500);
         };
         const focus = () => clearTimeout(blurTimer);
         const fullscreen = () => { if (!document.fullscreenElement) record('fullscreen-exit'); };
@@ -139,6 +149,7 @@ export default function useExamSecurity(current: MutableRefObject<LocalAttempt>,
         window.addEventListener('blur', blur); window.addEventListener('focus', focus); window.addEventListener('resize', resize);
         window.addEventListener('beforeprint', print);
         window.addEventListener('cbtnativesplit', nativeSplit);
+        watching.current = !current.current.security?.warning && !current.current.send;
         // A newly started attempt arrives with fullscreen already approved. Arm monitoring immediately.
         if (prepared && !current.current.security?.warning && !current.current.send &&
             !document.hidden && document.hasFocus() && (!fullscreenSupported || !!document.fullscreenElement)) {
@@ -146,7 +157,8 @@ export default function useExamSecurity(current: MutableRefObject<LocalAttempt>,
         }
         return () => {
             armed.current = false;
-            clearTimeout(blurTimer); clearTimeout(resizeTimer);
+            watching.current = false;
+            clearTimeout(blurTimer); clearTimeout(resizeTimer); clearTimeout(leaveTimer);
             document.removeEventListener('visibilitychange', hidden);
             document.removeEventListener('fullscreenchange', fullscreen);
             document.removeEventListener('contextmenu', contextMenu);
@@ -168,6 +180,7 @@ export default function useExamSecurity(current: MutableRefObject<LocalAttempt>,
     useEffect(() => {
         if (finished || current.current.send) {
             armed.current = false;
+            watching.current = false;
             void wakeLock.current?.release().catch(() => {});
             void nativeApp()?.disableExamMode().catch(() => {});
         }

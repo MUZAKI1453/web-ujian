@@ -37,6 +37,18 @@ api.interceptors.response.use(undefined, (error) => {
     return Promise.reject(error);
 });
 
+// Penanda acak perangkat, dipakai server agar salah password di satu perangkat tidak mengunci login perangkat lain.
+export function deviceId() {
+    try {
+        let id = localStorage.getItem('cbt-perangkat');
+        if (!id) {
+            id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+            localStorage.setItem('cbt-perangkat', id);
+        }
+        return id;
+    } catch { return ''; }
+}
+
 // Gambar soal disajikan backend di /media. Saat pengembangan, frontend berjalan di port lain.
 export function mediaUrl(source: string) {
     return source.startsWith('/media/') ? String(api.defaults.baseURL).replace(/\/api\/?$/, '') + source : source;

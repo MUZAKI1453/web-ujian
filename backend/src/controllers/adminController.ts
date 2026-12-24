@@ -3,6 +3,7 @@ import { Request, Response } from 'express';
 import prisma from '../config/db';
 import { compareNames, sortByName } from './displayOrder';
 import { newStudentCredentials, newTeacherCredentials, readStudentPassword } from '../routes/studentAccounts';
+import { unlockLogin } from '../middleware/loginLimiter';
 import { writeAudit } from '../middleware/audit';
 
 // Rincian kesalahan hanya dicatat di server; klien menerima pesan umum.
@@ -465,14 +466,40 @@ export const updateGuru = async (req: Request, res: Response) => {
     }
 };
 
-export const deleteGuru = async (req: Request, res: Response) => {
+// Ujian milik guru yang dihapus harus punya pemilik baru; tanpa itu guru pengganti tidak bisa membuka nilainya.
+async function removeGuru(ids: number[], recipient: unknown, res: Response) {
+    if (!validDeleteIds(ids)) return res.status(400).json({ message: 'Pilih akun yang akan dihapus.' });
     try {
-        const { id } = req.params;
-        await prisma.user.delete({ where: { id: Number(id), role: 'guru' } });
-        res.json({ status: 'SUCCESS', message: 'Data guru berhasil dihapus!' });
-    } catch (error: any) {
-        serverError(res, error);
-    }
+        const result = await prisma.$transaction(async tx => {
+            const jumlahUjian = await tx.ujian.count({ where: { guruId: { in: ids }, guru: { role: 'guru' } } });
+            if (jumlahUjian) {
+                if (recipient === undefined || recipient === null) return { status: 409, code: 'PERLU_PENERIMA', jumlahUjian,
+                    message: `Pilih penerima untuk ${jumlahUjian} ujian milik akun ini sebelum menghapusnya.` };
+                const target = typeof recipient === 'number' && validDeleteIds([recipient]) && !ids.includes(recipient)
+                    ? await tx.user.findFirst({ where: { id: recipient, role: { in: ['guru', 'admin'] } }, select: { id: true } }) : null;
+                if (!target) return { status: 400, message: 'Penerima ujian tidak tersedia. Pilih guru lain atau admin.' };
+                await tx.ujian.updateMany({ where: { guruId: { in: ids }, guru: { role: 'guru' } }, data: { guruId: target.id } });
+            }
+            const { count } = await tx.user.deleteMany({ where: { role: 'guru', id: { in: ids } } });
+            return { status: 200, count, jumlahUjian };
+        });
+        if (result.status !== 200) return res.status(result.status).json(result);
+        if (!result.count) return res.status(404).json({ message: 'Data guru tidak ditemukan. Muat ulang daftar guru.' });
+        res.json({ ...result, status: 'SUCCESS', message: 'Data guru berhasil dihapus!' +
+            (result.jumlahUjian ? ` ${result.jumlahUjian} ujian dipindahkan ke penerima.` : '') });
+    } catch (error) { serverError(res, error); }
+}
+
+export const deleteGuru = (req: Request, res: Response) =>
+    removeGuru([Number(req.params.id)], req.query.penerima === undefined ? undefined : Number(req.query.penerima), res);
+export const deleteSelectedGuru = (req: Request, res: Response) => removeGuru(req.body?.ids, req.body?.penerimaId, res);
+
+// Pilihan penerima ujian saat akun guru dihapus.
+export const getExamRecipients = async (_req: Request, res: Response) => {
+    try {
+        const users = await prisma.user.findMany({ where: { role: { in: ['guru', 'admin'] } }, select: { id: true, nama: true, username: true, role: true } });
+        res.json({ data: sortByName(users, user => user.nama).sort((a, b) => Number(a.role === 'admin') - Number(b.role === 'admin')) });
+    } catch (error) { serverError(res, error); }
 };
 
 // ==================== KELOLA MATA PELAJARAN (CRUD) ====================
@@ -628,26 +655,19 @@ export const deleteGuruMapelKelas = async (req: Request, res: Response) => {
         serverError(res, error);
     }
 };
-export function deleteAccounts(role: 'siswa' | 'guru') {
-    return async (req: Request, res: Response) => {
-        const ids = req.body?.ids;
-        if (!validDeleteIds(ids)) {
-            return res.status(400).json({ message: 'Pilih akun yang akan dihapus.' });
-        }
-
-        try {
-            if (role === 'siswa') {
-                const blocked = await studentsWithRecords(ids);
-                if (blocked.length) return res.status(409).json({ message: recordsMessage(blocked) });
-            }
-            const { count } = await prisma.user.deleteMany({ where: { role, id: { in: ids } } });
-            res.json({ status: 'SUCCESS', count });
-        } catch (error) {
-            console.error('Gagal menghapus data ' + role + ':', error);
-            res.status(500).json({ message: 'Gagal menghapus data ' + role + '.' });
-        }
-    };
-}
+export const deleteSelectedSiswa = async (req: Request, res: Response) => {
+    const ids = req.body?.ids;
+    if (!validDeleteIds(ids)) return res.status(400).json({ message: 'Pilih akun yang akan dihapus.' });
+    try {
+        const blocked = await studentsWithRecords(ids);
+        if (blocked.length) return res.status(409).json({ message: recordsMessage(blocked) });
+        const { count } = await prisma.user.deleteMany({ where: { role: 'siswa', id: { in: ids } } });
+        res.json({ status: 'SUCCESS', count });
+    } catch (error) {
+        console.error('Gagal menghapus data siswa:', error);
+        res.status(500).json({ message: 'Gagal menghapus data siswa.' });
+    }
+};
 
 // Hanya untuk guru: password siswa dibuat sistem dan dikelola lewat rute akun-siswa.
 export function resetAccountPassword(role: 'guru') {
@@ -672,6 +692,7 @@ export function resetAccountPassword(role: 'guru') {
                 where: { id: existing.id, role, username: existing.username },
                 data: credentials.data
             });
+            unlockLogin(existing.username);
 
             res.json({
                 status: 'SUCCESS',

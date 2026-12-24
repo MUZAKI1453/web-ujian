@@ -2,6 +2,7 @@ import { Request, Response, Router } from 'express';
 import type { Prisma } from '@prisma/client';
 import prisma from '../config/db';
 import { requireUser } from '../middleware/auth';
+import { loginLocked, unlockLogin } from '../middleware/loginLimiter';
 import { writeAudit } from '../middleware/audit';
 import { examClassIds } from './examClasses';
 import { cancelViolation, defaultSecurityConfig, parseCancelReason, parseSecurityConfig } from './examSecurity';
@@ -83,7 +84,7 @@ async function loadPanel(actor: Actor, id: number) {
             susulan: { orderBy: { waktuMulai: 'asc' }, select: {
                 id: true, token: true, masukBuka: true, waktuMulai: true, waktuSelesai: true, peserta: { select: { siswaId: true } }
             } },
-            pengerjaan: { select: { id: true, siswaId: true, sesiSusulanId: true, mulai: true, batasWaktu: true, waktuKirim: true, jawabanTersimpan: true } },
+            pengerjaan: { select: { id: true, siswaId: true, sesiSusulanId: true, mulai: true, batasWaktu: true, tambahanMenit: true, waktuKirim: true, jawabanTersimpan: true } },
             jawaban: { select: { siswaId: true } },
             kegiatan: { where: { jenis: { in: ['pengaturan-keamanan', 'pelanggaran-ujian', 'catatan-pengawas'] } }, orderBy: { id: 'desc' },
                 select: { id: true, jenis: true, pelakuId: true, alasan: true, data: true, waktu: true, pelaku: { select: { nama: true, username: true } } } }
@@ -191,7 +192,15 @@ router.get('/ujian/:id/siswa/:siswaId/sandi', handle(async (req, res, actor) => 
     if (!found.open) return res.status(403).json({ message: outsideWindow });
     writeAudit(req, { aksi: 'lihat-sandi-siswa', status: 200, pelakuId: actor.id, pelaku: actor.username, peran: 'pengawas',
         target: `ujian ${req.params.id} · siswa ${found.student.username}` });
-    res.json({ password: readStudentPassword(found.student.sandiSiswa), adaSandi: found.student.sandiSiswa !== null });
+    res.json({ password: readStudentPassword(found.student.sandiSiswa), adaSandi: found.student.sandiSiswa !== null, terkunci: loginLocked(found.student.username) });
+}));
+
+router.post('/ujian/:id/siswa/:siswaId/sandi/buka-kunci', handle(async (req, res, actor) => {
+    const found = await supervisedStudent(actor, Number(req.params.id), Number(req.params.siswaId));
+    if (!found) return res.status(404).json({ message: 'Siswa tidak ditemukan di kelas yang Anda awasi.' });
+    if (!found.open) return res.status(403).json({ message: outsideWindow });
+    unlockLogin(found.student.username);
+    res.sendStatus(204);
 }));
 
 router.post('/ujian/:id/siswa/:siswaId/sandi', handle(async (req, res, actor) => {
@@ -200,6 +209,7 @@ router.post('/ujian/:id/siswa/:siswaId/sandi', handle(async (req, res, actor) =>
     if (!found.open) return res.status(403).json({ message: outsideWindow });
     const password = await regenerateStudentPassword(found.student.id, found.classIds);
     if (!password) return res.status(404).json({ message: 'Siswa tidak ditemukan di kelas yang Anda awasi.' });
+    unlockLogin(found.student.username);
     res.json({ password, adaSandi: true });
 }));
 

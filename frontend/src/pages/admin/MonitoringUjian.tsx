@@ -14,6 +14,7 @@ interface Participant {
 
 interface Session {
     id: string;
+    ujianId: number;
     judul: string;
     mapel: string;
     kelas: string;
@@ -26,7 +27,7 @@ interface Session {
     mengirim: number;
     belumMulai: number;
     waktuHabis: number;
-    peserta: Participant[];
+    jumlahPeserta: number;
 }
 
 const dateFormat = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -49,14 +50,26 @@ function schedule(session: Session) {
         (start.toDateString() === end.toDateString() ? '' : dateFormat.format(end) + ' · ') + timeFormat.format(end);
 }
 
-function SessionCard({ session }: { session: Session }) {
+function SessionCard({ session, updated }: { session: Session; updated: Date | null }) {
+    const [open, setOpen] = useState(false);
+    const [peserta, setPeserta] = useState<Participant[] | null>(null);
+    const [failed, setFailed] = useState(false);
+    // Nama peserta baru diminta saat kartu dibuka, lalu ikut diperbarui bersama daftar sesi.
+    useEffect(() => {
+        if (!open) return;
+        const controller = new AbortController();
+        api.get<{ data: { id: string; peserta: Participant[] }[] }>('/admin/ujian/' + session.ujianId + '/peserta', { signal: controller.signal, timeout: 10000 })
+            .then(({ data }) => { setPeserta(data.data.find(item => item.id === session.id)?.peserta ?? []); setFailed(false); })
+            .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+        return () => controller.abort();
+    }, [open, updated, session.id, session.ujianId]);
     const [query, setQuery] = useState('');
     const keyword = query.trim().toLocaleLowerCase('id-ID');
-    const participants = session.peserta.filter(student =>
+    const participants = (peserta ?? []).filter(student =>
         ((student.nama ?? '') + ' ' + student.username).toLocaleLowerCase('id-ID').includes(keyword));
-    const total = session.peserta.length;
+    const total = session.jumlahPeserta;
     const progress = total ? Math.min(100, Math.round(session.mengirim / total * 100)) : 0;
-    return <details className="ui-card group overflow-hidden">
+    return <details className="ui-card group overflow-hidden" onToggle={event => setOpen(event.currentTarget.open)}>
         <summary className="monitor-session-summary cursor-pointer list-none p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 sm:p-5">
             <div className="flex items-start gap-3">
                 <div className="min-w-0 flex-1">
@@ -97,7 +110,8 @@ function SessionCard({ session }: { session: Session }) {
                         placeholder="Cari nama atau NIS…" value={query} onChange={event => setQuery(event.target.value)} />
                 </div>}
             </div>
-            {participants.length > 0 ? <div className="max-h-96 overflow-auto">
+            {failed && <p role="alert" className="ui-notice ui-notice-error m-4">Daftar peserta gagal dimuat. Dicoba lagi pada pembaruan berikutnya.</p>}
+            {!peserta ? !failed && <p role="status" className="p-6 text-center text-sm text-slate-500">Memuat peserta…</p> : participants.length > 0 ? <div className="max-h-96 overflow-auto">
                 <table className="ui-table min-w-[400px]">
                     <thead className="sticky top-0 z-10"><tr>
                         {['Peserta', 'Status', 'Batas waktu'].map(label => <th scope="col" key={label}>{label}</th>)}
@@ -120,6 +134,7 @@ export default function MonitoringUjian() {
     const [updated, setUpdated] = useState<Date | null>(null);
     const [error, setError] = useState('');
     const [filter, setFilter] = useState('');
+    const [days, setDays] = useState('7');
     const [kind, setKind] = useState('');
     const [query, setQuery] = useState('');
     const [refreshKey, setRefreshKey] = useState(0);
@@ -131,7 +146,7 @@ export default function MonitoringUjian() {
         async function refresh() {
             setRefreshing(true);
             try {
-                const { data } = await api.get<{ data: Session[] }>('/admin/ujian', { signal: controller.signal, timeout: 10000 });
+                const { data } = await api.get<{ data: Session[] }>('/admin/ujian', { params: { hari: days }, signal: controller.signal, timeout: 10000 });
                 if (controller.signal.aborted) return;
                 setSessions(data.data);
                 setUpdated(new Date());
@@ -144,7 +159,7 @@ export default function MonitoringUjian() {
         }
         void refresh();
         return () => { controller.abort(); clearTimeout(next); };
-    }, [refreshKey]);
+    }, [refreshKey, days]);
 
     const keyword = query.trim().toLocaleLowerCase('id-ID');
     const rank: Record<string, number> = { Berlangsung: 0, Terjadwal: 1, Selesai: 2 };
@@ -191,15 +206,19 @@ export default function MonitoringUjian() {
             <Select aria-label="Jenis sesi" value={kind} onValueChange={setKind} className="min-w-0 flex-1 sm:flex-none">
                 <option value="">Semua sesi</option><option>Reguler</option><option>Susulan</option>
             </Select>
+            <Select aria-label="Rentang ujian selesai" value={days} onValueChange={setDays} className="min-w-0 flex-1 sm:flex-none">
+                <option value="7">Selesai 7 hari terakhir</option><option value="30">Selesai 30 hari terakhir</option>
+                <option value="90">Selesai 90 hari terakhir</option><option value="365">Selesai setahun terakhir</option>
+            </Select>
         </div>
         <div className="flex items-center justify-between px-1"><h2 className="text-sm font-semibold text-slate-700">Daftar sesi</h2>
             <span className="text-xs tabular-nums text-slate-500">{updated ? visible.length + ' sesi' : '—'}</span></div>
         {!updated && !error && <p role="status" className="ui-card p-8 text-center text-sm text-slate-500">Memuat sesi ujian…</p>}
         {updated && !visible.length && <div className="ui-card space-y-3 p-8 text-center">
             <MonitorCheck size={32} className="mx-auto text-slate-300" aria-hidden="true" />
-            <p className="text-sm text-slate-500">{filter || kind || keyword ? 'Tidak ada sesi yang cocok.' : 'Belum ada ujian.'}</p>
+            <p className="text-sm text-slate-500">{filter || kind || keyword ? 'Tidak ada sesi yang cocok.' : 'Belum ada ujian pada rentang ini.'}</p>
             {(filter || kind || query) && <button type="button" className="ui-button ui-button-secondary" onClick={() => { setFilter(''); setKind(''); setQuery(''); }}>Reset filter</button>}
         </div>}
-        <div className="space-y-3">{visible.map(session => <SessionCard key={session.id} session={session} />)}</div>
+        <div className="space-y-3">{visible.map(session => <SessionCard key={session.id} session={session} updated={updated} />)}</div>
     </section>;
 }

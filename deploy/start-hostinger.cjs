@@ -13,6 +13,10 @@ async function start() {
         throw new Error('Konfigurasi database, sesi, atau penyimpanan gambar belum lengkap.');
     }
 
+    // LiteSpeed di Hostinger adalah satu-satunya proxy di depan aplikasi. Tanpa ini, batas login per alamat, alamat di
+    // Log Audit, dan header HSTS tidak memakai data pengunjung yang sebenarnya.
+    process.env.TRUST_PROXY ??= '1';
+
     const schema = path.join(__dirname, 'backend/prisma/schema.prisma');
     execFileSync(process.execPath, [require.resolve('prisma/build/index.js'), 'migrate', 'deploy', '--schema', schema], {
         cwd: __dirname,
@@ -42,6 +46,19 @@ async function start() {
     }
     require('./backend/dist/server.js');
     require('./backup-hostinger.cjs').scheduleBackups();
+    keepAwake();
+}
+
+// Hostinger menghentikan aplikasi yang tidak dibuka selama beberapa waktu, sehingga pengunjung berikutnya menunggu
+// aplikasi menyala. Permintaan ringan ke alamat sendiri tiap empat menit mencegahnya.
+function keepAwake() {
+    const host = process.env.SITUS_HOST || __dirname.match(/\/domains\/([a-z0-9.-]+)\//i)?.[1];
+    if (!host) return;
+    setInterval(() => {
+        fetch('https://' + host + '/api/navbar', { signal: AbortSignal.timeout(20_000) })
+            .then((response) => response.arrayBuffer())
+            .catch((error) => console.warn('Penjaga aplikasi:', error.message));
+    }, 4 * 60_000).unref();
 }
 
 start().catch((error) => {

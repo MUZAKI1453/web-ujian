@@ -212,6 +212,8 @@ model PengerjaanUjian {
   mulai          DateTime  @default(now())
   batasWaktu     DateTime  @map("batas_waktu")
   waktuKirim     DateTime? @map("waktu_kirim")
+  // Total menit tambahan dari guru untuk siswa ini. Bila lebih dari 0, batasWaktu boleh melewati waktu selesai sesi.
+  tambahanMenit Int @default(0) @map("tambahan_menit")
   versiJawaban Int @default(0) @map("versi_jawaban")
   jawabanTersimpan Json?   @map("jawaban_tersimpan")
   kirimanOffline   Json?   @map("kiriman_offline")

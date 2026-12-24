@@ -10,7 +10,7 @@ import { matchingPairs } from './matchingPairs';
 
 export type ReportRow = {
     id: number;
-    siswa: { nama: string | null; username: string };
+    siswa: { nama: string | null; username: string; role?: string; kelas?: { namaKelas: string } | null };
     nilai: string;
     pending: number;
     rincian: Record<string, { benar: number; total: number; poin: string; maksimum: string }>;

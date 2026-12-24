@@ -3,6 +3,7 @@ import prisma from '../config/db';
 import { requireUser } from '../middleware/auth';
 import { grade, object, questionContent } from './examGrading';
 import { sortQuestions } from './questionOrder';
+import { stillExtended } from './studentExamRoutes';
 import { studentReceipt } from './studentReceipt';
 
 const router = Router();
@@ -51,6 +52,7 @@ router.get('/ujian/:id/:jenis(hasil|pembahasan)', async (req, res, next) => {
         const now = new Date();
         const exam = await prisma.ujian.findFirst({
             where: { id, draf: false, jawaban: { some: { siswaId } }, ...(!result && {
+                pengerjaan: { none: stillExtended(now) },
                 waktuSelesai: { lte: now }, susulan: { none: { waktuSelesai: { gt: now } } },
                 // Remedial menyalin soal ujian asal; kunci tidak boleh terbuka sampai remedial selesai.
                 NOT: { remedial: { OR: [{ draf: true }, { waktuSelesai: { gt: now } }, { susulan: { some: { waktuSelesai: { gt: now } } } }] } }

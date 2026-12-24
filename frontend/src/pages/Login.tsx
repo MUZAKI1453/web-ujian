@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import api from '../services/api';
-import { Lock, User } from 'lucide-react';
+import api, { deviceId } from '../services/api';
+import { Eye, EyeOff, Lock, User } from 'lucide-react';
 
 export default function Login({ onLoginSuccess, brandLogo }: { onLoginSuccess: (user: any) => void; brandLogo: string }) {
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
     const [error, setError] = useState(() => sessionStorage.getItem('loginNotice') || '');
+    const [visible, setVisible] = useState(false);
     const [loading, setLoading] = useState(false);
 
     const handleLogin = async (e: React.FormEvent) => {
@@ -15,7 +16,7 @@ export default function Login({ onLoginSuccess, brandLogo }: { onLoginSuccess: (
         setLoading(true);
 
         try {
-            const res = await api.post('/auth/login', { username, password });
+            const res = await api.post('/auth/login', { username, password }, { headers: { 'X-Perangkat': deviceId() } });
             if (res.data.status === 'SUCCESS') {
                 localStorage.setItem('token', res.data.token);
                 localStorage.setItem('user', JSON.stringify(res.data.user));
@@ -86,13 +87,21 @@ export default function Login({ onLoginSuccess, brandLogo }: { onLoginSuccess: (
                             <input
                                 id="login-password"
                                 autoComplete="current-password"
-                                type="password"
+                                type={visible ? 'text' : 'password'}
+                                autoCapitalize="none"
+                                autoCorrect="off"
+                                spellCheck={false}
                                 required
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
                                 placeholder="••••••••"
-                                className="ui-input w-full pl-11 pr-4 sm:py-3 border transition"
+                                className="ui-input w-full pl-11 pr-12 sm:py-3 border transition"
                             />
+                            <button type="button" onClick={() => setVisible(value => !value)} aria-pressed={visible}
+                                aria-label={visible ? 'Sembunyikan password' : 'Lihat password'} title={visible ? 'Sembunyikan password' : 'Lihat password'}
+                                className="absolute inset-y-0 right-0 grid w-12 place-items-center rounded-xl text-slate-500 hover:text-slate-700">
+                                {visible ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+                            </button>
                         </div>
                     </div>
 

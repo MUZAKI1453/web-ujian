@@ -38,7 +38,7 @@ export type ProctorExam = Window & {
     siswa: Student[];
     jumlahSoal: number;
     susulan: (Window & { id: number; peserta: { siswaId: number }[] })[];
-    pengerjaan: { id: number; siswaId: number; sesiSusulanId: number | null; mulai: Date; batasWaktu: Date; waktuKirim: Date | null; jawabanTersimpan: unknown }[];
+    pengerjaan: { id: number; siswaId: number; sesiSusulanId: number | null; mulai: Date; batasWaktu: Date; tambahanMenit?: number; waktuKirim: Date | null; jawabanTersimpan: unknown }[];
     jawaban: { siswaId: number }[];
     pelanggaran: { id: number; pelakuId: number | null; alasan: string | null; data: unknown; waktu: Date }[];
     catatan: { id: number; data: unknown; waktu: Date; pelaku: { nama: string | null; username: string } | null }[];
@@ -71,7 +71,7 @@ export function proctorPanel(exam: ProctorExam, classes: { id: number; namaKelas
             return {
                 id: student.id, nama: student.nama, username: student.username, kelas: className.get(student.kelasId!) ?? '',
                 sesi: sessionId === null ? 'reguler' : String(sessionId),
-                attemptId: attempt?.id ?? null, mulai: attempt?.mulai ?? null, batasWaktu: attempt?.batasWaktu ?? null,
+                attemptId: attempt?.id ?? null, mulai: attempt?.mulai ?? null, batasWaktu: attempt?.batasWaktu ?? null, tambahanMenit: attempt?.tambahanMenit ?? 0,
                 waktuKirim: attempt?.waktuKirim ?? null, terkirim: submitted.has(student.id) || Boolean(attempt?.waktuKirim),
                 terisi: attempt ? Object.keys(object(attempt.jawabanTersimpan)).length : 0,
                 kontakTerakhir: attempt ? lastContact(attempt.id) ?? null : null,

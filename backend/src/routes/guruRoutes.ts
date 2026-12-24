@@ -14,6 +14,9 @@ import { questionTemplate, questionTypeLabels, readQuestionWorkbook } from './qu
 import { readNavbarSettings } from '../controllers/navbarController';
 import { examReportWorkbook } from '../excel/examReportWorkbook';
 import { calculatePoints } from './examPoints';
+import { attemptDeadline, extendedDeadline, MAX_EXTRA_MINUTES, parseExtraMinutes } from './examDeadline';
+import { byClassThenName, studentsWithoutScore } from './examReportRows';
+import { forgetQuestionShape } from './studentExamRoutes';
 import { essayLimit, grade, object, questionContent, revise } from './examGrading';
 import { examClassIds, parseClassIds } from './examClasses';
 import { sortByName } from '../controllers/displayOrder';
@@ -41,7 +44,8 @@ function examScope(actor: Actor): Prisma.UjianWhereInput {
         OR: [
             { guruId: actor.id },
             {
-                guru: { role: 'admin' },
+                // Ujian buatan admin, serta ujian lama yang pemiliknya sudah dihapus, dibuka guru yang mengajar mapel dan kelasnya.
+                AND: [{ OR: [{ guru: { role: 'admin' } }, { guruId: null }] }],
                 OR: [...new Set(actor.pairs.map(pair => pair.mapel.id))].map(mapelId => {
                     const ids = actor.pairs.filter(pair => pair.mapel.id === mapelId).map(pair => pair.kelas.id);
                     return { mapelId, kelasId: { in: ids }, kelasTujuan: { every: { id: { in: ids } } } };
@@ -167,6 +171,7 @@ router.patch('/ujian/:id/arsip', handle(async (req, res, actor) => {
         await tx.$queryRaw`SELECT id FROM ujian WHERE id = ${id} FOR UPDATE`;
         const exam = await tx.ujian.findFirst({ where: { id, ...examScope(actor), draf: false }, select: {
             waktuSelesai: true, diarsipkanPada: true,
+            pengerjaan: { where: { waktuKirim: null, diterimaOffline: null, tambahanMenit: { gt: 0 }, batasWaktu: { gt: new Date() } }, take: 1, select: { id: true } },
             susulan: { orderBy: { waktuSelesai: 'desc' }, take: 1, select: { waktuSelesai: true } }
         } });
         if (!exam) return { status: 404, message: 'Ujian terbit tidak ditemukan.' };
@@ -174,6 +179,7 @@ router.patch('/ujian/:id/arsip', handle(async (req, res, actor) => {
         if (arsip && (exam.waktuSelesai > now || exam.susulan.some(sesi => sesi.waktuSelesai > now))) {
             return { status: 409, message: 'Tunggu semua sesi, termasuk susulan, selesai sebelum mengarsipkan.' };
         }
+        if (arsip && exam.pengerjaan?.length) return { status: 409, message: 'Masih ada siswa yang mengerjakan dengan tambahan waktu.' };
         const diarsipkanPada = arsip ? exam.diarsipkanPada ?? now : null;
         await tx.ujian.update({ where: { id }, data: { diarsipkanPada } });
         return { status: 200, diarsipkanPada };
@@ -422,12 +428,7 @@ router.put('/ujian/:id/draf', handle(async (req, res, actor) => {
     res.json(result.data);
 }));
 
-router.post('/ujian/:id/soal/import', (req, res, next) => {
-    uploadExcel.single('file')(req, res, error => {
-        if (error) return res.status(400).json({ message: error.code === 'LIMIT_FILE_SIZE' ? 'Ukuran Excel maksimal 5 MB.' : 'Unggah satu file Excel (.xlsx atau .xls).' });
-        next();
-    });
-}, handle(async (req, res, actor) => {
+router.post('/ujian/:id/soal/import', uploadExcel('file'), handle(async (req, res, actor) => {
     const id = Number(req.params.id);
     if (!validId(id)) return res.status(404).json({ message: 'Ujian tidak ditemukan.' });
     const exam = await prisma.ujian.findFirst({ where: { id, ...examScope(actor) }, select: { draf: true } });
@@ -533,10 +534,14 @@ router.post('/ujian/:id/terbit', handle(async (req, res, actor) => {
         await tx.$queryRaw`SELECT id FROM ujian WHERE id = ${id} FOR UPDATE`;
         const exam = await tx.ujian.findFirst({
             where: { id, ...examScope(actor), draf: true },
-            select: { profil: true, waktuSelesai: true, soal: { orderBy: { id: 'asc' } } }
+            select: { profil: true, waktuMulai: true, waktuSelesai: true, durasiMenit: true, soal: { orderBy: { id: 'asc' } } }
         });
         if (!exam) return { status: 404, message: 'Draf tidak ditemukan.' };
-        if (+exam.waktuSelesai <= Date.now()) return { status: 400, message: 'Jadwal ujian sudah berakhir.' };
+        if (+exam.waktuSelesai <= Date.now()) return { status: 400, message: 'Jadwal ujian sudah berakhir. Ubah jadwalnya lewat Edit Ujian.' };
+        const minutesLeft = Math.floor((+exam.waktuSelesai - Math.max(Date.now(), +exam.waktuMulai)) / 60000);
+        if (minutesLeft < exam.durasiMenit) {
+            return { status: 400, message: `Sisa jadwal tinggal ${minutesLeft} menit, lebih pendek dari durasi ujian ${exam.durasiMenit} menit. Ubah jadwalnya lewat Edit Ujian.` };
+        }
         let plan;
         try { plan = calculatePoints(sortQuestions(exam.soal), req.body.poinKhusus); }
         catch (error) { return { status: 400, message: (error as Error).message }; }
@@ -554,10 +559,50 @@ router.post('/ujian/:id/terbit', handle(async (req, res, actor) => {
             where: { id }, data: { draf: false, token: examTokenMode(exam.profil) === 'wajib' ? makeToken() : null, poinKhusus: plan.special },
             select: { ...examFields, soal: { orderBy: { id: 'asc' } } }
         });
+        // Ujian yang pernah ditarik bisa berubah menjadi wajib token; sesi susulannya ikut dibuatkan.
+        if (examTokenMode(exam.profil) === 'wajib') {
+            const sessions = await tx.sesiSusulan.findMany({ where: { ujianId: id, token: null }, select: { id: true } });
+            for (const session of sessions) await tx.sesiSusulan.update({ where: { id: session.id }, data: { token: makeToken() } });
+        }
         return { status: 200, updated };
     });
     if ('message' in result) return res.status(result.status).json({ message: result.message });
     res.json({ ...result.updated, soal: sortQuestions(result.updated.soal) });
+}));
+
+// Menarik ujian terbit kembali menjadi draf, selama belum ada siswa yang mulai. Uji coba admin tidak menghalangi dan ikut dihapus.
+router.post('/ujian/:id/tarik', handle(async (req, res, actor) => {
+    const id = Number(req.params.id);
+    if (!validId(id)) return res.status(404).json({ message: 'Ujian tidak ditemukan.' });
+    const result = await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM ujian WHERE id = ${id} FOR UPDATE`;
+        const exam = await tx.ujian.findFirst({ where: { id, ...examScope(actor), draf: false }, select: {
+            diarsipkanPada: true, soal: true,
+            pengerjaan: { where: { siswa: { role: 'siswa' } }, take: 1, select: { id: true } },
+            jawaban: { where: { siswa: { role: 'siswa' } }, take: 1, select: { id: true } },
+            kegiatan: { where: { jenis: 'reset-pengerjaan' }, select: { data: true } }
+        } });
+        if (!exam) return { status: 404, message: 'Ujian terbit tidak ditemukan.' };
+        if (exam.diarsipkanPada) return { status: 409, message: 'Pulihkan ujian dari arsip sebelum menariknya.' };
+        const resetIds = exam.kegiatan.map(row => Number(object(row.data).siswaId)).filter(validId);
+        const resetStudents = resetIds.length ? await tx.user.count({ where: { id: { in: resetIds }, role: 'siswa' } }) : 0;
+        if (exam.pengerjaan.length || exam.jawaban.length || resetStudents) {
+            return { status: 409, message: 'Ujian tidak bisa ditarik karena sudah ada siswa yang mulai mengerjakan. Gunakan Perbaiki Soal di Koreksi & Rekap setelah ujian selesai.' };
+        }
+        await tx.jawabanSiswa.deleteMany({ where: { ujianId: id } });
+        await tx.pengerjaanUjian.deleteMany({ where: { ujianId: id } });
+        // Poin esai yang disesuaikan ke total 100 saat terbit dikembalikan ke nilai isian guru.
+        if (exam.soal.length && exam.soal.every(question => question.tipeSoal === 'ESSAY')) {
+            for (const question of exam.soal) await tx.soal.update({ where: { id: question.id }, data: { bobot: essayLimit(question) } });
+        }
+        await tx.ujian.update({ where: { id }, data: { draf: true, token: null } });
+        await tx.kegiatanUjian.create({ data: { ujianId: id, pelakuId: actor.id, jenis: 'tarik-ujian' } });
+        const updated = await tx.ujian.findUniqueOrThrow({ where: { id }, select: { ...examFields, soal: { orderBy: { id: 'asc' } } } });
+        return { status: 200, updated };
+    });
+    if ('message' in result) return res.status(result.status).json({ message: result.message });
+    forgetQuestionShape(id);
+    res.json({ ...result.updated, soal: sortQuestions(result.updated.soal).map(questionForResponse) });
 }));
 
 router.patch('/ujian/:id/keamanan', handle(async (req, res, actor) => {
@@ -591,7 +636,7 @@ router.get('/ujian/:id/sesi', handle(async (req, res, actor) => {
             kelas: { select: { users: { where: { role: 'siswa' }, select: siswa, orderBy: { nama: 'asc' } } } },
             kelasTujuan: { select: { users: { where: { role: 'siswa' }, select: siswa, orderBy: { nama: 'asc' } } } },
             jawaban: { select: { siswaId: true, totalNilai: true, waktuSubmit: true, siswa: { select: siswa } } },
-            pengerjaan: { select: { id: true, siswaId: true, sesiSusulanId: true, mulai: true, batasWaktu: true, waktuKirim: true, siswa: { select: siswa } } },
+            pengerjaan: { select: { id: true, siswaId: true, sesiSusulanId: true, mulai: true, batasWaktu: true, tambahanMenit: true, waktuKirim: true, diterimaOffline: true, siswa: { select: siswa } } },
             susulan: { orderBy: { waktuMulai: 'asc' }, select: {
                 id: true, token: true, masukBuka: true, waktuMulai: true, waktuSelesai: true,
                 peserta: { select: { siswaId: true, siswa: { select: siswa } } }
@@ -609,6 +654,14 @@ router.get('/ujian/:id/sesi', handle(async (req, res, actor) => {
         where: { ujianId: id, jenis: 'catatan-pengawas' }, orderBy: { id: 'desc' },
         select: { id: true, data: true, waktu: true, pelaku: { select: { nama: true, username: true } } }
     });
+    const actions = await prisma.kegiatanUjian.findMany({
+        where: { ujianId: id, jenis: { in: ['reset-pengerjaan', 'tambah-waktu'] } }, orderBy: { id: 'desc' }, take: 200,
+        select: { id: true, jenis: true, alasan: true, data: true, waktu: true, pelaku: { select: { nama: true, username: true } } }
+    });
+    const affected = [...new Set(actions.map(row => Number(object(row.data).siswaId)).filter(validId))];
+    const names = new Map((affected.length ? await prisma.user.findMany({ where: { id: { in: affected } }, select: siswa }) : [])
+        .map(user => [user.id, user.nama || user.username]));
+    const by = (pelaku: { nama: string | null; username: string } | null) => pelaku ? pelaku.nama || pelaku.username : 'Akun dihapus';
     const pesertaUjiCoba = exam.ujianAsalId === null
         ? await prisma.user.findMany({ where: { role: 'admin' }, select: siswa, orderBy: { nama: 'asc' } }) : [];
     res.json({ ...session, jadwalTerkunci: scheduleLocked({ _count, diarsipkanPada }),
@@ -616,7 +669,17 @@ router.get('/ujian/:id/sesi', handle(async (req, res, actor) => {
         kelas: { users: exam.ujianAsalId !== null ? pesertaRemedial : [...new Map([...exam.kelas.users, ...exam.kelasTujuan.flatMap(k => k.users)].map(s => [s.id, s])).values()] },
         bobotKeamanan: security.weights, batasPelanggaran: security.limit,
         catatanPengawas: notes.map(row => ({ id: row.id, teks: typeof object(row.data).teks === 'string' ? object(row.data).teks : '', waktu: row.waktu,
-            oleh: row.pelaku ? row.pelaku.nama || row.pelaku.username : 'Akun dihapus' })),
+            oleh: by(row.pelaku) })),
+        tambahanWaktu: actions.filter(row => row.jenis === 'tambah-waktu').map(row => ({ id: row.id, waktu: row.waktu, alasan: row.alasan ?? '', oleh: by(row.pelaku),
+            menit: Number(object(row.data).menit), siswa: names.get(Number(object(row.data).siswaId)) ?? null })),
+        // Hanya reset yang salinannya masih ada dan belum dipulihkan.
+        pengerjaanDireset: actions.filter(row => row.jenis === 'reset-pengerjaan' && object(row.data).salinan && names.has(Number(object(row.data).siswaId)))
+            .map(row => {
+                const copy = object(object(row.data).salinan);
+                const answers = object(copy.jawaban).detailJawaban ?? object(copy.pengerjaan).jawabanTersimpan;
+                return { id: row.id, waktu: row.waktu, oleh: by(row.pelaku), siswa: names.get(Number(object(row.data).siswaId))!,
+                    terisi: Object.keys(object(answers)).length, terkirim: Boolean(copy.jawaban) };
+            }),
         keamanan: securityLog.map(row => ({ id: row.id, siswaId: row.pelakuId, attemptId: object(row.data).attemptId, reason: row.alasan, waktu: row.waktu,
             bobot: object(row.data).weight ?? defaultSecurityWeights[row.alasan as SecurityEvent['reason']] ?? 0,
             dibatalkan: violationCancellation(row.data) }))
@@ -756,11 +819,17 @@ router.delete('/ujian/:id/pengerjaan/:siswaId', handle(async (req, res, actor) =
         const exam = await tx.ujian.findFirst({ where: { id, ...examScope(actor), draf: false }, select: { id: true, diarsipkanPada: true } });
         if (!exam) return false;
         if (exam.diarsipkanPada) return 'archived';
+        // Salinan disimpan bersama catatan reset agar salah klik bisa dipulihkan.
+        const [jawaban, pengerjaan] = [
+            await tx.jawabanSiswa.findUnique({ where: { ujianId_siswaId: { ujianId: id, siswaId } } }),
+            await tx.pengerjaanUjian.findUnique({ where: { ujianId_siswaId: { ujianId: id, siswaId } } })
+        ];
+        const salinan = JSON.parse(JSON.stringify({ jawaban, pengerjaan })) as Prisma.InputJsonObject;
         const answers = await tx.jawabanSiswa.deleteMany({ where: { ujianId: id, siswaId } });
         const attempts = await tx.pengerjaanUjian.deleteMany({ where: { ujianId: id, siswaId } });
         if (answers.count + attempts.count === 0) return false;
         await tx.ujian.update({ where: { id }, data: { revisiNilai: { increment: 1 } } });
-        await tx.kegiatanUjian.create({ data: { ujianId: id, pelakuId: actor.id, jenis: 'reset-pengerjaan', data: { siswaId } } });
+        await tx.kegiatanUjian.create({ data: { ujianId: id, pelakuId: actor.id, jenis: 'reset-pengerjaan', data: { siswaId, salinan } } });
         return true;
     });
     if (result === 'archived') return res.status(409).json({ message: 'Pulihkan ujian sebelum mereset pengerjaan.' });
@@ -768,11 +837,104 @@ router.delete('/ujian/:id/pengerjaan/:siswaId', handle(async (req, res, actor) =
     res.json({ message: 'Pengerjaan telah direset.' });
 }));
 
+// Mengembalikan pengerjaan yang telanjur direset, selama siswa belum mulai lagi.
+router.post('/ujian/:id/reset/:logId/pulihkan', handle(async (req, res, actor) => {
+    const id = Number(req.params.id);
+    const logId = Number(req.params.logId);
+    if (!validId(id) || !validId(logId)) return res.status(404).json({ message: 'Salinan pengerjaan tidak ditemukan.' });
+    const result = await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM ujian WHERE id = ${id} FOR UPDATE`;
+        const exam = await tx.ujian.findFirst({ where: { id, ...examScope(actor), draf: false }, select: { diarsipkanPada: true, susulan: { select: { id: true } } } });
+        const log = exam && await tx.kegiatanUjian.findFirst({ where: { id: logId, ujianId: id, jenis: 'reset-pengerjaan' }, select: { data: true } });
+        const data = object(log?.data);
+        const copy = object(data.salinan);
+        const siswaId = Number(data.siswaId);
+        const attempt = object(copy.pengerjaan);
+        const answer = object(copy.jawaban);
+        if (!exam || (!copy.pengerjaan && !copy.jawaban) || !await tx.user.count({ where: { id: siswaId } })) {
+            return { status: 404, message: 'Salinan pengerjaan tidak ditemukan atau sudah dipulihkan.' };
+        }
+        if (exam.diarsipkanPada) return { status: 409, message: 'Pulihkan ujian dari arsip terlebih dahulu.' };
+        const where = { ujianId: id, siswaId };
+        if (await tx.pengerjaanUjian.count({ where }) || await tx.jawabanSiswa.count({ where })) {
+            return { status: 409, message: 'Siswa ini sudah mulai mengerjakan lagi. Reset pengerjaan barunya dulu bila yang lama ingin dipakai.' };
+        }
+        const json = (value: unknown) => value === null || value === undefined ? Prisma.DbNull : value as Prisma.InputJsonValue;
+        const date = (value: unknown) => typeof value === 'string' ? new Date(value) : null;
+        if (copy.pengerjaan) await tx.pengerjaanUjian.create({ data: {
+            id: Number(attempt.id), ...where, sesiSusulanId: exam.susulan.some(session => session.id === attempt.sesiSusulanId) ? Number(attempt.sesiSusulanId) : null,
+            mulai: date(attempt.mulai)!, batasWaktu: date(attempt.batasWaktu)!, tambahanMenit: Number(attempt.tambahanMenit ?? 0),
+            waktuKirim: date(attempt.waktuKirim), versiJawaban: Number(attempt.versiJawaban), jawabanTersimpan: json(attempt.jawabanTersimpan),
+            kirimanOffline: json(attempt.kirimanOffline), diterimaOffline: date(attempt.diterimaOffline), urutan: json(attempt.urutan)
+        } });
+        if (copy.jawaban) await tx.jawabanSiswa.create({ data: {
+            id: Number(answer.id), ...where, detailJawaban: json(answer.detailJawaban), koreksiEssay: json(answer.koreksiEssay), rincianNilai: json(answer.rincianNilai),
+            nilaiPg: String(answer.nilaiPg), nilaiEssay: String(answer.nilaiEssay), totalNilai: String(answer.totalNilai), waktuSubmit: date(answer.waktuSubmit)!
+        } });
+        await tx.kegiatanUjian.update({ where: { id: logId }, data: { data: { siswaId, dipulihkan: { oleh: actor.id, waktu: new Date().toISOString() } } } });
+        await tx.ujian.update({ where: { id }, data: { revisiNilai: { increment: 1 } } });
+        return { status: 200, message: 'Pengerjaan dipulihkan.' };
+    });
+    res.status(result.status).json({ message: result.message });
+}));
+
+// Tambahan waktu untuk satu siswa (siswaId) atau untuk seluruh sesi yang sedang berjalan (sesi: 'reguler' atau ID susulan).
+router.post('/ujian/:id/tambah-waktu', handle(async (req, res, actor) => {
+    const id = Number(req.params.id);
+    const { siswaId, sesi } = req.body ?? {};
+    const minutes = parseExtraMinutes(req.body?.menit);
+    const why = parseCancelReason(req.body?.alasan);
+    if (!validId(id)) return res.status(404).json({ message: 'Ujian tidak ditemukan.' });
+    if (!minutes) return res.status(400).json({ message: `Isi tambahan waktu 1 sampai ${MAX_EXTRA_MINUTES} menit.` });
+    if (!why) return res.status(400).json({ message: 'Tulis alasan tambahan waktu, 5 sampai 300 karakter.' });
+    const forStudent = siswaId !== undefined;
+    const sesiId = sesi === 'reguler' ? null : Number(sesi);
+    if (forStudent ? !validId(siswaId) : sesiId !== null && !validId(sesiId)) return res.status(400).json({ message: 'Pilih siswa atau sesi.' });
+    const result = await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM ujian WHERE id = ${id} FOR UPDATE`;
+        // Kunci yang sama dengan pengumpulan jawaban siswa, agar tambahan tidak berpacu dengan kiriman otomatis.
+        await (forStudent
+            ? tx.$queryRaw`SELECT id FROM pengerjaan_ujian WHERE ujian_id = ${id} AND siswa_id = ${siswaId} FOR UPDATE`
+            : tx.$queryRaw`SELECT id FROM pengerjaan_ujian WHERE ujian_id = ${id} FOR UPDATE`);
+        const exam = await tx.ujian.findFirst({ where: { id, ...examScope(actor), draf: false }, select: {
+            diarsipkanPada: true, waktuMulai: true, waktuSelesai: true, susulan: { select: { id: true, waktuMulai: true, waktuSelesai: true } }
+        } });
+        if (!exam) return { status: 404, message: 'Ujian terbit tidak ditemukan.' };
+        if (exam.diarsipkanPada) return { status: 409, message: 'Ujian sudah diarsipkan.' };
+        const now = Date.now();
+        if (forStudent) {
+            const attempt = await tx.pengerjaanUjian.findUnique({ where: { ujianId_siswaId: { ujianId: id, siswaId } } });
+            if (!attempt) return { status: 409, message: 'Siswa ini belum mulai mengerjakan. Buatkan sesi susulan bila jadwalnya tidak cukup.' };
+            if (attempt.waktuKirim || attempt.diterimaOffline) return { status: 409, message: 'Jawaban siswa ini sudah dikumpulkan, jadi waktunya tidak bisa ditambah.' };
+            const session = exam.susulan.find(item => item.id === attempt.sesiSusulanId) ?? exam;
+            await tx.pengerjaanUjian.update({ where: { id: attempt.id }, data: {
+                batasWaktu: extendedDeadline(attemptDeadline(attempt, session), minutes, now), tambahanMenit: { increment: minutes }
+            } });
+        } else {
+            const session = sesiId === null ? exam : exam.susulan.find(item => item.id === sesiId);
+            if (!session) return { status: 404, message: 'Sesi tidak ditemukan.' };
+            if (+session.waktuMulai > now || +session.waktuSelesai <= now) return { status: 409, message: 'Tambahan waktu hanya untuk sesi yang sedang berjalan.' };
+            const waktuSelesai = new Date(+session.waktuSelesai + minutes * 60000);
+            if (sesiId === null) await tx.ujian.update({ where: { id }, data: { waktuSelesai } });
+            else await tx.sesiSusulan.update({ where: { id: sesiId }, data: { waktuSelesai } });
+            const attempts = await tx.pengerjaanUjian.findMany({
+                where: { ujianId: id, sesiSusulanId: sesiId, waktuKirim: null, diterimaOffline: null }, select: { id: true, batasWaktu: true, tambahanMenit: true }
+            });
+            for (const attempt of attempts) await tx.pengerjaanUjian.update({ where: { id: attempt.id },
+                data: { batasWaktu: extendedDeadline(attemptDeadline(attempt, session), minutes, now) } });
+        }
+        await tx.kegiatanUjian.create({ data: { ujianId: id, pelakuId: actor.id, jenis: 'tambah-waktu', alasan: why,
+            data: { menit: minutes, ...(forStudent ? { siswaId } : { sesiId }) } } });
+        return { status: 200, message: `Waktu ditambah ${minutes} menit.` };
+    }, { timeout: 20000 });
+    res.status(result.status).json({ message: result.message });
+}));
+
 const gradeInclude = {
     soal: { orderBy: { id: 'asc' as const } },
     susulan: true,
     pengerjaan: { include: { siswa: { select: { id: true, nama: true, username: true } } } },
-    jawaban: { orderBy: [{ waktuSubmit: 'desc' as const }, { id: 'desc' as const }], include: { siswa: { select: { id: true, nama: true, username: true, role: true } } } }
+    jawaban: { orderBy: [{ waktuSubmit: 'desc' as const }, { id: 'desc' as const }], include: { siswa: { select: { id: true, nama: true, username: true, role: true, kelas: { select: { namaKelas: true } } } } } }
 } satisfies Prisma.UjianInclude;
 
 type GradeExam = Prisma.UjianGetPayload<{ include: typeof gradeInclude }>;
@@ -850,8 +1012,8 @@ export async function collectExpiredAttempts() {
     const candidates = await prisma.pengerjaanUjian.findMany({
         where: { waktuKirim: null, diterimaOffline: null, ujian: { draf: false }, OR: [
             { batasWaktu: { lte: grace } },
-            { sesiSusulanId: null, ujian: { waktuSelesai: { lte: grace } } },
-            { sesiSusulan: { waktuSelesai: { lte: grace } } }
+            { tambahanMenit: 0, sesiSusulanId: null, ujian: { waktuSelesai: { lte: grace } } },
+            { tambahanMenit: 0, sesiSusulan: { waktuSelesai: { lte: grace } } }
         ] },
         distinct: ['ujianId'], select: { ujianId: true }, take: 10
     });
@@ -860,7 +1022,7 @@ export async function collectExpiredAttempts() {
             const eligible = exam.pengerjaan.filter(attempt => {
                 if (attempt.waktuKirim || attempt.diterimaOffline) return false;
                 const session = exam.susulan.find(s => s.id === attempt.sesiSusulanId) ?? exam;
-                return Math.min(+attempt.batasWaktu, +session.waktuSelesai) <= +grace;
+                return attemptDeadline(attempt, session) <= +grace;
             });
             await collectAttempts(tx, exam, eligible, now);
         });
@@ -871,12 +1033,12 @@ function readiness(exam: GradeExam) {
     const now = Date.now();
     const deadlines = exam.pengerjaan.map(item => {
         const session = exam.susulan.find(s => s.id === item.sesiSusulanId) ?? exam;
-        return item.waktuKirim ? 0 : Math.min(+item.batasWaktu, +session.waktuSelesai);
+        return item.waktuKirim ? 0 : attemptDeadline(item, session);
     }).filter(deadline => deadline > now);
     const answered = new Set(exam.jawaban.map(row => row.siswaId));
     const automaticPending = exam.pengerjaan.filter(item => {
         const session = exam.susulan.find(s => s.id === item.sesiSusulanId) ?? exam;
-        return !answered.has(item.siswaId) && (item.waktuKirim || Math.min(+item.batasWaktu, +session.waktuSelesai) <= now);
+        return !answered.has(item.siswaId) && (item.waktuKirim || attemptDeadline(item, session) <= now);
     }).length;
     const pendingEssay = exam.jawaban.map(row => grade(exam.soal, row.detailJawaban, row.koreksiEssay).pending);
     return {
@@ -987,6 +1149,24 @@ router.post('/ujian/:id/remedial', handle(async (req, res, actor) => {
     res.status(result.status).json({ id: result.id });
 }));
 
+// Daftar peserta terdaftar yang belum punya nilai: seluruh kelas tujuan, atau peserta remedialnya saja.
+async function withoutScore(exam: GradeExam) {
+    const kelas = { select: { namaKelas: true } };
+    const [source, makeup] = await Promise.all([
+        prisma.ujian.findUniqueOrThrow({ where: { id: exam.id }, select: { kelasId: true, kelasTujuan: { select: { id: true } } } }),
+        prisma.pesertaSusulan.findMany({ where: { sesi: { ujianId: exam.id } }, select: { siswaId: true, sesiId: true } })
+    ]);
+    const roster = await prisma.user.findMany({
+        where: { role: 'siswa', OR: [
+            exam.ujianAsalId === null ? { kelasId: { in: examClassIds(source) } } : { pesertaRemedial: { some: { id: exam.id } } },
+            { id: { in: [...exam.pengerjaan.map(row => row.siswaId), ...makeup.map(row => row.siswaId)] } }
+        ] },
+        select: { id: true, nama: true, username: true, kelas }
+    });
+    return studentsWithoutScore(roster, new Set(exam.jawaban.map(row => row.siswaId)), exam.pengerjaan, exam,
+        new Map(makeup.map(row => [row.siswaId, row.sesiId])), Date.now()).sort((a, b) => byClassThenName(a.siswa, b.siswa));
+}
+
 router.get('/ujian/:id/rekap', handle(async (req, res, actor) => {
     const id = Number(req.params.id);
     if (!validId(id)) return res.status(404).json({ message: 'Ujian tidak ditemukan.' });
@@ -1001,6 +1181,7 @@ router.get('/ujian/:id/rekap', handle(async (req, res, actor) => {
         exam.ujianAsalId === null ? latestCorrectionStatus(prisma, id) : null
     ]);
     const submitted = new Set(exam.jawaban.map(row => row.siswaId));
+    const belumDinilai = await withoutScore(exam);
     const status = readiness(exam);
     const scores = finalStudentScores(exam);
     const remedialScores = remedial ? finalStudentScores(remedial) : null;
@@ -1014,12 +1195,14 @@ router.get('/ujian/:id/rekap', handle(async (req, res, actor) => {
         remedial: remedial ? { id: remedial.id, draf: remedial.draf, rows: remedial.pesertaRemedial.map(siswa => ({
             siswa, nilai: scores.get(siswa.id)?.nilai ?? null, nilaiRemedial: remedialScores?.get(siswa.id)?.nilai ?? null
         })) } : null,
-        history,
+        // Salinan jawaban pada catatan reset tidak ikut dikirim.
+        history: history.map(row => row.jenis === 'reset-pengerjaan' ? { ...row, data: null } : row),
+        belumDinilai,
         offline: exam.pengerjaan.filter(row => row.diterimaOffline).map(row => ({
             id: row.id, siswa: row.siswa, diterima: row.diterimaOffline,
             jumlahLokal: Object.keys(object(row.kirimanOffline)).length, jumlahServer: Object.keys(object(row.jawabanTersimpan)).length
         })),
-        rows: exam.jawaban.map(row => {
+        rows: [...exam.jawaban].sort((a, b) => byClassThenName(a.siswa, b.siswa)).map(row => {
             const result = grade(exam.soal, row.detailJawaban, row.koreksiEssay);
             return {
                 id: row.id, siswa: row.siswa, nilai: result.values.totalNilai, pending: result.pending, rincian: result.rincian, penilaian: result.penilaian, jawaban: object(row.detailJawaban),
@@ -1039,14 +1222,18 @@ router.get('/ujian/:id/rekap/excel', handle(async (req, res, actor) => {
     const exam = await prisma.ujian.findFirst({ where: { id, ...examScope(actor), draf: false }, include: gradeInclude });
     if (!exam) return res.status(404).json({ message: 'Ujian tidak ditemukan.' });
     const settings = await readNavbarSettings();
-    const rows = exam.jawaban.map(row => {
+    // Uji coba admin tidak masuk rekap resmi.
+    const scored = exam.jawaban.filter(row => row.siswa.role === 'siswa').map(row => {
         const result = grade(exam.soal, row.detailJawaban, row.koreksiEssay);
-        return {
-            nis: row.siswa.username, nama: row.siswa.nama ?? '', poinOtomatis: Number(result.values.nilaiPg),
+        return { siswa: row.siswa,
+            nis: row.siswa.username, nama: row.siswa.nama ?? '', kelas: row.siswa.kelas?.namaKelas ?? '', poinOtomatis: Number(result.values.nilaiPg),
             poinEssay: Number(result.values.nilaiEssay), total: Number(result.values.totalNilai),
             status: result.pending ? 'Menunggu koreksi' : 'Selesai'
         };
     });
+    const missing = (await withoutScore(exam)).map(({ siswa, status }) => ({ siswa,
+        nis: siswa.username, nama: siswa.nama ?? '', kelas: siswa.kelas?.namaKelas ?? '', poinOtomatis: null, poinEssay: null, total: null, status }));
+    const rows = [...scored, ...missing].sort((a, b) => byClassThenName(a.siswa, b.siswa)).map(({ siswa: _siswa, ...row }) => row);
     res.attachment('rekap-ujian-' + id + '.xlsx').send(await examReportWorkbook(exam.judul, rows, settings?.logo ?? 'smpip'));
 }));
 

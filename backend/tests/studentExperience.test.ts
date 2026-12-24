@@ -47,7 +47,7 @@ test('student API protects receipts and respects separate result/discussion rele
     const answer = { id: 81, siswaId: 9, waktuSubmit: new Date('2026-11-05T07:30:00Z'), totalNilai: new Prisma.Decimal(7), detailJawaban: { 31: 'Jawaban siswa' }, koreksiEssay: { 31: 7, catatan: { 31: 'Tambahkan contoh.' } } };
     const attempt = { id: 91, waktuKirim: answer.waktuSubmit, diterimaOffline: null as Date | null, kirimanOffline: { 31: 'Kiriman tertunda' } };
     const exam = { id: 17, judul: 'PTS', mapel: { nama: 'IPA' }, hasilRilis: false, bahasanRilis: false,
-        soal: [{ ...question, id: 30, tipeSoal: 'PG', dibatalkan: true }, question], jawaban: [answer], pengerjaan: [attempt] };
+        soal: [{ ...question, id: 30, tipeSoal: 'PG', dibatalkan: true }, question], jawaban: [answer], pengerjaan: [attempt], _count: { pengerjaan: 0 } };
     let lastSessionEnd = 0;
     let role = 'siswa';
     db.user.findUnique = (async () => ({ id: 9, role, sesiLogin: 'student-session' })) as any;
@@ -116,6 +116,11 @@ test('student API protects receipts and respects separate result/discussion rele
         assert.equal('pedoman' in discussion.data.soal[0].isi, false);
         assert.equal(discussion.data.soal[0].penilaian, null);
         assert.equal(discussion.data.soal[0].catatan, null);
+        // Teman yang masih mengerjakan dengan tambahan waktu menahan pembahasan.
+        exam._count.pengerjaan = 1;
+        assert.equal((await get('')).data.data[0].pembahasan, false);
+        exam._count.pengerjaan = 0;
+        assert.equal((await get('')).data.data[0].pembahasan, true);
         exam.hasilRilis = true;
         const released = await get('17/pembahasan');
         assert.equal(released.data.soal[0].penilaian.poin, '7.0000');

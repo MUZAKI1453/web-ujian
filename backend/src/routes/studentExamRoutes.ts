@@ -13,6 +13,7 @@ import { examTokenMode } from './examProfiles';
 import { answersToDisplay, answersToOriginal, type ExamOrder, makeExamOrder, orderItems, orderQuestions, parseExamOrder } from './examOrder';
 import { isMatchingAnswer } from './matching';
 import { sortQuestions } from './questionOrder';
+import { attemptDeadline } from './examDeadline';
 import { lateDecision } from './lateSubmission';
 
 const router = Router();
@@ -53,9 +54,7 @@ function publicQuestions(exam: Exam, order: ExamOrder | null) {
     });
 }
 
-function deadline(attempt: Exam['pengerjaan'][number], session: { waktuSelesai: Date }) {
-    return Math.min(+attempt.batasWaktu, +session.waktuSelesai);
-}
+const deadline = attemptDeadline;
 
 type ExamUser = { id: number; role: 'siswa' | 'admin'; sesiLogin?: string };
 
@@ -74,6 +73,8 @@ function shapeOf(questions: Exam['soal']): QuestionShape[] {
 // Ini menjaga autosave tetap ringan saat ratusan siswa menyimpan bersamaan.
 const SHAPE_TTL = 60_000;
 const shapeCache = new Map<number, { expires: number; rows: QuestionShape[] }>();
+
+export const forgetQuestionShape = (ujianId: number) => { shapeCache.delete(ujianId); };
 
 async function questionShape(tx: Prisma.TransactionClient, ujianId: number): Promise<QuestionShape[]> {
     const now = Date.now();
@@ -122,6 +123,9 @@ function respond(fn: (req: Request, res: Response, user: ExamUser) => Promise<un
     };
 }
 
+// Siswa lain yang masih mengerjakan dengan tambahan waktu setelah sesi berakhir; pembahasan belum boleh terbuka.
+export const stillExtended = (now: Date) => ({ waktuKirim: null, diterimaOffline: null, tambahanMenit: { gt: 0 }, batasWaktu: { gt: now } }) satisfies Prisma.PengerjaanUjianWhereInput;
+
 router.get('/ujian', respond(async (_req, res, user) => {
     const admin = user.role === 'admin';
     const student = admin ? null : await prisma.user.findUniqueOrThrow({ where: { id: user.id }, select: { kelasId: true } });
@@ -143,6 +147,7 @@ router.get('/ujian', respond(async (_req, res, user) => {
             ...examData, soal: { where: { tipeSoal: 'ESSAY', dibatalkan: false }, select: { id: true } },
             susulan: { include: { peserta: { where: { siswaId: user.id }, select: { siswaId: true } } }, orderBy: { waktuMulai: 'asc' } },
             pengerjaan: { where: { siswaId: user.id } }, jawaban: { where: { siswaId: user.id }, orderBy: { waktuSubmit: 'desc' }, take: 1, select: { siswaId: true, koreksiEssay: true, totalNilai: true } },
+            _count: { select: { pengerjaan: { where: stillExtended(new Date(now)) } } },
             remedial: { select: { draf: true, waktuSelesai: true, susulan: { select: { waktuSelesai: true } } } }
         },
         orderBy: { waktuMulai: 'asc' }
@@ -164,7 +169,7 @@ router.get('/ujian', respond(async (_req, res, user) => {
             masukBuka: admin || (session.masukBuka && (tokenMode !== 'wajib' || Boolean(session.token))),
             perluToken: !admin && tokenMode !== 'tanpa' && (tokenMode === 'wajib' || Boolean(session.token)), attempt: attempt?.id ?? null, submitted,
             hasil, nilai: hasil ? answer.totalNilai.toFixed(2) : null, menungguKoreksi,
-            pembahasan: exam.bahasanRilis && exam.jawaban.length > 0 &&
+            pembahasan: exam.bahasanRilis && exam.jawaban.length > 0 && !exam._count.pengerjaan &&
                 +exam.waktuSelesai <= now && exam.susulan.every(entry => +entry.waktuSelesai <= now) &&
                 (!item.remedial || (!item.remedial.draf && +item.remedial.waktuSelesai <= now && item.remedial.susulan.every(entry => +entry.waktuSelesai <= now))),
             offline
@@ -316,14 +321,15 @@ function validatedAnswers(shape: QuestionShape[], input: unknown): Prisma.InputJ
 
 router.put('/ujian/:id/jawaban', respond(async (req, res, user) => {
     const id = Number(req.params.id);
-    const { attemptId, versi, kirim, antrean } = req.body;
+    const { attemptId, versi, antrean, otomatis } = req.body;
     const events = parseSecurityEvents(req.body.securityEvents);
     if (!events) return res.status(400).json({ message: 'Data keamanan ujian tidak valid.' });
     if (![id, attemptId].every(value => Number.isSafeInteger(value) && value > 0 && value <= 2147483647) || !Number.isSafeInteger(versi) || versi < 0 || versi > 2147483647) {
         return res.status(400).json({ message: 'Data pengerjaan tidak valid.' });
     }
-    const light = kirim !== true && events.length === 0;
+    const light = req.body.kirim !== true && events.length === 0;
     let submitted = false;
+    let batas: number | undefined;
     // Bukti kumpul disusun dari data yang sudah dimuat transaksi. Query terpisah setelahnya ikut antre di belakang
     // semua pengumpulan lain yang menunggu koneksi database, sehingga respons tertahan sampai antrean habis.
     let receiptNow: Awaited<ReturnType<typeof studentReceipt>> | undefined;
@@ -336,15 +342,18 @@ router.put('/ujian/:id/jawaban', respond(async (req, res, user) => {
         receiptNow = undefined;
         const { session, attempt } = sessionFor(exam, user.id);
         const now = Date.now();
+        // Perangkat mengumpulkan sendiri karena mengira waktu habis, padahal guru baru saja menambah waktu: simpan saja.
+        const kirim = req.body.kirim === true && !(otomatis === true && attempt && deadline(attempt, session) - now > 3000);
         const shape = light ? await questionShape(tx, id) : shapeOf(exam.soal);
         if (!attempt || attempt.id !== attemptId) return { status: 409, code: 'RESET', message: 'Pengerjaan sudah direset.' };
         // Perangkat siswa mengirim posisi opsi sesuai urutan acaknya; server menyimpan dan menilai dengan indeks asli.
         const jawaban = answersToOriginal(req.body.jawaban, parseExamOrder(attempt.urutan));
         if (attempt.diterimaOffline) return { status: 200, state: 'review', versi: attempt.versiJawaban };
-        if (attempt.waktuKirim || exam.jawaban.length) return { status: 200, state: 'submitted', versi: attempt.versiJawaban, message: +session.waktuSelesai < +attempt.batasWaktu ? 'Sesi diakhiri guru. Jawaban yang tersimpan sudah dikumpulkan.' : undefined };
+        if (attempt.waktuKirim || exam.jawaban.length) return { status: 200, state: 'submitted', versi: attempt.versiJawaban, message: !attempt.tambahanMenit && +session.waktuSelesai < +attempt.batasWaktu ? 'Sesi diakhiri guru. Jawaban yang tersimpan sudah dikumpulkan.' : undefined };
         const config = securityConfig(exam);
         const security = await recordSecurity(tx, id, user.id, attempt.id, events, config.weights, config.limit);
         const finish = deadline(attempt, session);
+        batas = finish;
         if (config.limit > 0 && security.securityCount >= config.limit) {
             const input = validatedAnswers(shape, jawaban);
             const accepted = now < finish && versi > attempt.versiJawaban && input
@@ -403,7 +412,7 @@ router.put('/ujian/:id/jawaban', respond(async (req, res, user) => {
     }
     const receipt = result.status === 200 && ['submitted', 'review'].includes(result.state ?? '')
         ? receiptNow ?? await studentReceipt(id, user.id) : undefined;
-    res.status(result.status).json({ ...result, serverTime: Date.now(), receipt });
+    res.status(result.status).json({ ...result, serverTime: Date.now(), deadline: batas, receipt });
 }));
 
 export default router;
