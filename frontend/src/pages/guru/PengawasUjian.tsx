@@ -14,7 +14,7 @@ type Session = { key: string; jenis: string; token: string | null; masukBuka: bo
 type Violation = { id: number; reason: keyof typeof violationLabels; waktu: string; dibatalkan: { alasan: string } | null };
 type Participant = {
     id: number; nama: string | null; username: string; kelas: string; sesi: string;
-    attemptId: number | null; batasWaktu: string | null; waktuKirim: string | null; terkirim: boolean;
+    attemptId: number | null; batasWaktu: string | null; tambahanMenit: number; waktuKirim: string | null; terkirim: boolean;
     terisi: number; kontakTerakhir: number | null; jumlahPelanggaran: number; pelanggaran: Violation[];
 };
 type Panel = {
@@ -107,7 +107,7 @@ export default function PengawasUjian() {
     const sessions = new Map(panel?.sesi.map(session => [session.key, session]));
     const rows = (panel?.peserta ?? []).map(student => {
         const session = sessions.get(student.sesi) ?? panel!.sesi[0];
-        const state = participantStatus(student.attemptId && student.batasWaktu ? { waktuKirim: student.waktuKirim, batasWaktu: student.batasWaktu } : undefined,
+        const state = participantStatus(student.attemptId && student.batasWaktu ? { waktuKirim: student.waktuKirim, batasWaktu: student.batasWaktu, tambahanMenit: student.tambahanMenit } : undefined,
             student.terkirim, session.waktuSelesai, serverNow);
         return { student, session, state };
     });
@@ -176,9 +176,10 @@ export default function PengawasUjian() {
                                 {badge(state)}
                             </div>
                             <button type="button" className="flex items-center gap-1.5 text-xs font-semibold text-blue-700 underline" onClick={() => setPasswordOf(student)}>
-                                <KeyRound size={13} aria-hidden="true" />Lupa password?</button>
+                                <KeyRound size={13} aria-hidden="true" />Tidak bisa masuk?</button>
                             {student.attemptId !== null && <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
                                 <span>Terisi {student.terisi}/{panel.jumlahSoal}</span>
+                                {student.tambahanMenit > 0 && <span>Waktu +{student.tambahanMenit} menit</span>}
                                 {state === 'Mengerjakan' && <span className={'flex items-center gap-1 font-semibold ' + (online ? 'text-emerald-700' : 'text-amber-800')}>
                                     {online ? <Wifi size={13} aria-hidden="true" /> : <WifiOff size={13} aria-hidden="true" />}
                                     {online ? 'Tersambung' : age === null ? 'Belum ada kontak' : 'Terputus ' + Math.round(age / 60000) + ' mnt'}</span>}

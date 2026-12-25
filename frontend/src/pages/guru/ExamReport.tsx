@@ -26,6 +26,7 @@ type Report = {
     history: { id: number; pelakuId: number; jenis: string; alasan?: string; status: string; waktu: string; data?: { lama?: number; baru?: number; attemptId?: number; terima?: boolean } }[];
     offline: { id: number; siswa: Student; jumlahLokal: number; jumlahServer: number }[];
     rows: ReportRow[];
+    belumDinilai: { siswa: Student & { id: number; kelas: { namaKelas: string } | null }; status: string }[];
 };
 type Impact = { naik: number; turun: number; tetap: number; revisi: number };
 type Correction = { soalId: number; aksi: string; input: ReturnType<typeof correctionInput>; alasan: string };
@@ -47,6 +48,7 @@ export default function ExamReport({ examId, questions, onQuestionsChanged, rend
     const [now, setNow] = useState(Date.now());
     const [studentId, setStudentId] = useState<number | null>(null);
     const [filter, setFilter] = useState(false);
+    const [classFilter, setClassFilter] = useState('');
     const [search, setSearch] = useState('');
     const [remedialForm, setRemedialForm] = useState<ReturnType<typeof defaultExamSchedule> | null>(null);
     const [reviewId, setReviewId] = useState<number | null>(null);
@@ -153,8 +155,11 @@ export default function ExamReport({ examId, questions, onQuestionsChanged, rend
 
     const active = data.rows.find(row => row.id === studentId);
     const keyword = search.trim().toLowerCase();
-    const visible = data.rows.filter(row => (!filter || row.pending > 0) &&
-        ((row.siswa.nama ?? '') + ' ' + row.siswa.username).toLowerCase().includes(keyword));
+    const matches = (siswa: Student & { kelas?: { namaKelas: string } | null }) => (!classFilter || siswa.kelas?.namaKelas === classFilter) &&
+        ((siswa.nama ?? '') + ' ' + siswa.username).toLowerCase().includes(keyword);
+    const visible = data.rows.filter(row => (!filter || row.pending > 0) && matches(row.siswa));
+    const missing = filter ? [] : data.belumDinilai.filter(row => matches(row.siswa));
+    const classes = [...new Set([...data.rows, ...data.belumDinilai].flatMap(row => row.siswa.kelas?.namaKelas ?? []))].sort((a, b) => a.localeCompare(b, 'id-ID', { numeric: true }));
 
     if (active) return <section id="koreksi-siswa" className="scroll-mt-24 space-y-3">
         {renderHeader(releaseActions)}
@@ -215,22 +220,27 @@ export default function ExamReport({ examId, questions, onQuestionsChanged, rend
                         <input type="search" aria-label="Cari siswa" placeholder="Cari nama atau NIS…" value={search}
                             onChange={event => setSearch(event.target.value)} className="ui-input w-full border-blue-200 bg-blue-50/40 pl-9" />
                     </div>
+                    {classes.length > 1 && <Select aria-label="Saring kelas" value={classFilter} onValueChange={setClassFilter}>
+                        <option value="">Semua kelas</option>{classes.map(name => <option key={name} value={name}>{name}</option>)}
+                    </Select>}
                     <label className={'flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border px-3 text-sm font-medium transition-colors ' + (filter ? 'border-slate-400 bg-slate-100 text-slate-900' : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100')}>
                         <input type="checkbox" className="size-4 accent-slate-600" checked={filter} onChange={event => setFilter(event.target.checked)} />Belum dikoreksi
                     </label>
                 <button type="button" className="ui-button ui-button-primary"
-                    disabled={busy || !data.rows.length} onClick={() => void perform(async () => {
+                    disabled={busy || !(data.rows.length + data.belumDinilai.length)} onClick={() => void perform(async () => {
                         const { data: file } = await api.get<Blob>(url + '/rekap/excel', { responseType: 'blob' });
                         await saveBlob(file, 'rekap-ujian-' + examId + '.xlsx');
                     })}><Download size={17} aria-hidden="true" />Unduh Excel</button>
                 </div>
             </div>
-            {!visible.length ? <p className="text-sm text-slate-600">{data.rows.length ? 'Tidak ada siswa yang cocok.' : 'Belum ada jawaban terkirim.'}</p> :
+            <p className="text-sm text-slate-600">{data.rows.filter(row => row.siswa.role !== 'admin').length} siswa punya nilai, {data.belumDinilai.length} belum. Excel memuat semuanya, tanpa uji coba admin.</p>
+            {!visible.length && !missing.length ? <p className="text-sm text-slate-600">{data.rows.length + data.belumDinilai.length ? 'Tidak ada siswa yang cocok.' : 'Belum ada jawaban terkirim.'}</p> :
                 <div className="overflow-x-auto"><table className="ui-table w-full text-left text-sm">
-                    <thead className="bg-slate-100"><tr className="divide-x divide-slate-200">{['Siswa', 'Jawaban benar', 'Poin otomatis', 'Poin esai', 'Total', 'Status', 'Aksi'].map(title =>
+                    <thead className="bg-slate-100"><tr className="divide-x divide-slate-200">{['Siswa', 'Kelas', 'Jawaban benar', 'Poin otomatis', 'Poin esai', 'Total', 'Status', 'Aksi'].map(title =>
                         <th key={title} scope="col" className="whitespace-nowrap p-3">{title}</th>)}</tr></thead>
                     <tbody>{visible.map(row => <tr key={row.id} className="divide-x divide-slate-200 border-b">
-                        <td className="p-3"><strong>{row.siswa.nama || row.siswa.username}</strong><p className="text-xs text-slate-600">{row.siswa.username}</p></td>
+                        <td className="p-3"><strong>{row.siswa.nama || row.siswa.username}</strong><p className="text-xs text-slate-600">{row.siswa.role === 'admin' ? 'Admin uji coba' : row.siswa.username}</p></td>
+                        <td className="whitespace-nowrap p-3">{row.siswa.kelas?.namaKelas ?? '—'}</td>
                         <td className="p-3">
                             {automaticTypes.some(type => row.rincian[type]) ? <ul className="flex min-w-36 flex-wrap gap-1.5">
                                 {automaticTypes.map(type => {
@@ -250,6 +260,12 @@ export default function ExamReport({ examId, questions, onQuestionsChanged, rend
                             setStudentId(row.id); setError(''); setNotice('');
                             requestAnimationFrame(() => document.getElementById('koreksi-siswa')?.scrollIntoView({ block: 'start' }));
                         }}><SquarePen size={16} aria-hidden="true" />Koreksi</button></td>
+                    </tr>)}{missing.map(({ siswa, status }) => <tr key={'belum-' + siswa.id} className="divide-x divide-slate-200 border-b text-slate-500">
+                        <td className="p-3"><strong className="text-slate-700">{siswa.nama || siswa.username}</strong><p className="text-xs">{siswa.username}</p></td>
+                        <td className="whitespace-nowrap p-3">{siswa.kelas?.namaKelas ?? '—'}</td>
+                        <td className="p-3">—</td><td className="p-3">—</td><td className="p-3">—</td><td className="p-3">—</td>
+                        <td className="whitespace-nowrap p-3"><span className={'rounded-full px-2.5 py-1 text-xs font-medium ' + (status === 'Tidak mengerjakan' ? 'bg-red-50 text-red-700' : 'bg-slate-100 text-slate-600')}>{status}</span></td>
+                        <td className="p-3">—</td>
                     </tr>)}</tbody>
                 </table></div>}
         </div>

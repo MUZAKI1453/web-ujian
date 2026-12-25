@@ -5,38 +5,11 @@ import jwt from 'jsonwebtoken';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { jwtSecret } from '../middleware/auth';
+import { consumeLogin, parseDevice, releaseLogin } from '../middleware/loginLimiter';
 import { writeAudit } from '../middleware/audit';
 import { normalizeStudentPassword } from '../routes/studentPassword';
 
-const loginWindow = 60_000;
-const attempts = new Map<string, { count: number; expires: number }>();
 const dummyHash = bcrypt.hashSync(randomBytes(18).toString('base64url'), 10);
-setInterval(() => {
-    const now = Date.now();
-    for (const [key, entry] of attempts) {
-        if (entry.expires <= now) attempts.delete(key);
-    }
-}, loginWindow).unref();
-
-function consumeAttempt(key: string, limit: number, now: number) {
-    let entry = attempts.get(key);
-    if (!entry || entry.expires <= now) {
-        if (!entry && attempts.size >= 50_000) return loginWindow;
-        entry = { count: 0, expires: now + loginWindow };
-        attempts.set(key, entry);
-    }
-    if (entry.count >= limit) return entry.expires - now;
-    entry.count++;
-    return 0;
-}
-
-function releaseAttempt(key: string) {
-    const entry = attempts.get(key);
-    if (entry && entry.count > 0) {
-        entry.count--;
-        if (entry.count === 0) attempts.delete(key);
-    }
-}
 
 const commonPasswords = ['password', 'admin123', '12345678', 'qwerty', 'abc123', 'rahasia', 'sandi123', 'iloveyou', 'baitussalam'];
 
@@ -59,18 +32,11 @@ export const loginUser = async (req: Request, res: Response) => {
         if (typeof username !== 'string' || username.length > 50 || typeof password !== 'string' || Buffer.byteLength(password) > 72) {
             return res.status(400).json({ message: 'NIS / NIP dan password wajib diisi.' });
         }
-        const now = Date.now();
         const ip = req.ip ?? req.socket.remoteAddress ?? 'unknown';
-        const ipKey = 'ip:' + ip;
-        // Satu sekolah sering berbagi satu IP publik, jadi batas per IP dibuat longgar.
-        // Batas per akun tidak bergantung pada IP agar tidak bisa dilewati dengan berganti alamat.
-        const pairKey = 'pair:' + JSON.stringify([ip, username]);
-        const accountKey = 'account:' + username;
-        const retry = consumeAttempt(ipKey, 1500, now) ||
-            consumeAttempt(pairKey, 5, now) ||
-            consumeAttempt(accountKey, 20, now);
+        const device = parseDevice(req.get('X-Perangkat'));
+        const retry = consumeLogin(username, ip, device);
         if (retry) return res.set('Retry-After', String(Math.ceil(retry / 1000))).status(429)
-            .json({ message: 'Terlalu banyak percobaan masuk. Coba lagi sebentar.' });
+            .json({ message: 'Terlalu banyak percobaan masuk. Tunggu satu menit, atau minta pengawas maupun admin membuka kunci login.' });
         // 1. Cari user berdasarkan username (bisa NIS, NIP, atau username admin)
         const user = await prisma.user.findUnique({
             where: { username },
@@ -99,8 +65,7 @@ export const loginUser = async (req: Request, res: Response) => {
             return res.status(403).json({ status: 'ERROR', message: 'NIP tidak lagi berlaku sebagai password. Minta admin membuatkan password awal untuk akun Anda.' });
         }
 
-        releaseAttempt(pairKey);
-        releaseAttempt(accountKey);
+        releaseLogin(username, ip, device);
 
         // 3. Buat token JWT
         // Siswa: satu sesi aktif; login baru mengakhiri sesi lama.

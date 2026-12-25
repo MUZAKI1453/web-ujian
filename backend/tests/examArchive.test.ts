@@ -7,7 +7,7 @@ test('exam management scopes deletion to drafts and archives only after all sess
     const [{ default: db }, { default: router }] = await Promise.all([
         import('../src/config/db'), import('../src/routes/guruRoutes')
     ]);
-    const scope = { id: 7, OR: [{ guruId: 3 }, { guru: { role: 'admin' }, OR: [] }] };
+    const scope = { id: 7, OR: [{ guruId: 3 }, { AND: [{ OR: [{ guru: { role: 'admin' } }, { guruId: null }] }], OR: [] }] };
     const past = new Date(0);
     const future = new Date('2099-01-01T00:00:00Z');
     const exam = { waktuSelesai: future, diarsipkanPada: null as Date | null, susulan: [{ waktuSelesai: future }] };

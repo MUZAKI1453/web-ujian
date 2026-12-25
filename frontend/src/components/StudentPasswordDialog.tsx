@@ -4,7 +4,7 @@ import { KeyRound } from 'lucide-react';
 import api from '../services/api';
 import ModalOverlay from './ModalOverlay';
 
-type Result = { password: string | null; adaSandi: boolean };
+type Result = { password: string | null; adaSandi: boolean; terkunci?: boolean };
 
 function message(error: unknown, fallback: string) {
     return isAxiosError(error) ? error.response?.data?.message || fallback : fallback;
@@ -20,6 +20,7 @@ export default function StudentPasswordDialog({ path, name, nis, onClose, onChan
     const [confirming, setConfirming] = useState(false);
     const [pending, setPending] = useState(false);
     const [replaced, setReplaced] = useState(false);
+    const [unlocked, setUnlocked] = useState(false);
     const submitting = useRef(false);
 
     useEffect(() => {
@@ -46,6 +47,22 @@ export default function StudentPasswordDialog({ path, name, nis, onClose, onChan
         }
     }
 
+    async function unlock() {
+        if (submitting.current) return;
+        submitting.current = true;
+        setPending(true); setError('');
+        try {
+            await api.post(path + '/buka-kunci');
+            setResult(current => current && { ...current, terkunci: false });
+            setUnlocked(true);
+        } catch (err) {
+            setError(message(err, 'Kunci login gagal dibuka.'));
+        } finally {
+            submitting.current = false;
+            setPending(false);
+        }
+    }
+
     return <ModalOverlay label="Password siswa" onClose={() => { if (!pending) onClose(); }}>
         <section className="ui-dialog-panel max-w-sm space-y-4">
             <div className="flex items-start gap-3">
@@ -65,6 +82,11 @@ export default function StudentPasswordDialog({ path, name, nis, onClose, onChan
                         ? 'Password tidak dapat ditampilkan. Buat password baru untuk siswa ini.'
                         : 'Siswa ini belum punya password dari sekolah dan masih memakai password lamanya.'}</p>}
             </div>}
+            {result?.terkunci && <div className="ui-notice ui-notice-warning space-y-2">
+                <p>Login siswa ini terkunci sementara karena terlalu banyak salah password.</p>
+                <button type="button" disabled={pending} className="ui-button ui-button-secondary" onClick={() => void unlock()}>Buka kunci login</button>
+            </div>}
+            {unlocked && <p role="status" className="ui-notice ui-notice-success">Kunci login dibuka. Siswa bisa langsung mencoba masuk lagi.</p>}
             {replaced && <p role="status" className="ui-notice ui-notice-success">Password baru dibuat. Sesi lama siswa diakhiri; kartu atau daftar cetak lama untuk siswa ini tidak berlaku lagi.</p>}
             {confirming && <p className="ui-notice ui-notice-warning">Password lama dan kartu siswa ini tidak akan berlaku lagi, dan sesi yang sedang aktif diakhiri. Jawaban yang sudah tersimpan tidak hilang.</p>}
             <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4">

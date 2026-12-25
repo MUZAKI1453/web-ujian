@@ -9,6 +9,8 @@ export interface Question {
 export interface LocalAttempt {
     attemptId: number; deadline: number; offset: number; versi: number; saved: number;
     jawaban: Record<string, Value>; soal: Question[]; ragu: number[]; index: number; send: boolean;
+    // Benar bila perangkat mengumpulkan sendiri karena waktu habis, bukan karena siswa menekan Kumpulkan.
+    auto?: boolean;
     lastSavedAt?: number; savedAnswers?: Record<string, Value>;
     security?: { count: number; pending: SecurityEvent[]; warning?: string };
     securityWeights?: SecurityWeights;

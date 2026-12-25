@@ -3,6 +3,7 @@ import bcrypt from 'bcrypt';
 import { randomUUID } from 'node:crypto';
 import prisma from '../config/db';
 import { jwtSecret, requireUser } from '../middleware/auth';
+import { loginLocked, unlockLogin } from '../middleware/loginLimiter';
 import { writeAudit } from '../middleware/audit';
 import { sortByName } from '../controllers/displayOrder';
 import { generateStudentPassword, openPassword, passwordKey, sealPassword } from './studentPassword';
@@ -122,13 +123,21 @@ router.get('/siswa/:id', handle(async (req, res, actor) => {
     const found = await reachableStudent(actor, Number(req.params.id));
     if (!found) return res.status(404).json({ message: 'Siswa tidak ditemukan atau bukan dari kelas yang Anda ajar.' });
     audit(req, actor, 'lihat-sandi-siswa', 'siswa ' + found.student.username);
-    res.json({ password: readStudentPassword(found.student.sandiSiswa), adaSandi: found.student.sandiSiswa !== null });
+    res.json({ password: readStudentPassword(found.student.sandiSiswa), adaSandi: found.student.sandiSiswa !== null, terkunci: loginLocked(found.student.username) });
+}));
+
+router.post('/siswa/:id/buka-kunci', handle(async (req, res, actor) => {
+    const found = await reachableStudent(actor, Number(req.params.id));
+    if (!found) return res.status(404).json({ message: 'Siswa tidak ditemukan atau bukan dari kelas yang Anda ajar.' });
+    unlockLogin(found.student.username);
+    res.sendStatus(204);
 }));
 
 router.post('/siswa/:id', handle(async (req, res, actor) => {
     const found = await reachableStudent(actor, Number(req.params.id));
     const password = found && await regenerateStudentPassword(found.student.id, found.ids);
     if (!password) return res.status(404).json({ message: 'Siswa tidak ditemukan atau bukan dari kelas yang Anda ajar.' });
+    unlockLogin(found!.student.username);
     res.json({ password, adaSandi: true });
 }));
 

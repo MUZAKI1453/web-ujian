@@ -36,7 +36,7 @@ test('teacher analytics scopes the exam and separates final scores from pending 
     const originals = [db.guruMapelKelas.findMany, db.ujian.findFirst, db.kegiatanUjian.findMany, db.kegiatanUjian.count, db.user.findMany];
     db.guruMapelKelas.findMany = (async () => []) as typeof db.guruMapelKelas.findMany;
     db.ujian.findFirst = (async ({ where, select }) => {
-        assert.deepEqual(where, { id: 7, draf: false, OR: [{ guruId: 3 }, { guru: { role: 'admin' }, OR: [] }] });
+        assert.deepEqual(where, { id: 7, draf: false, OR: [{ guruId: 3 }, { AND: [{ OR: [{ guru: { role: 'admin' } }, { guruId: null }] }], OR: [] }] });
         assert.deepEqual((select?.jawaban as Prisma.Ujian$jawabanArgs).where, { siswa: { role: 'siswa' } });
         assert.deepEqual((select?.pengerjaan as Prisma.Ujian$pengerjaanArgs).where, { siswa: { role: 'siswa' } });
         return {

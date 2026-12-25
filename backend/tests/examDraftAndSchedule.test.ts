@@ -65,7 +65,7 @@ test('teacher can duplicate an authorized exam and reschedule only before anyone
     db.guruMapelKelas.findMany = (async () => [{ mapelId: 2, kelasId: 4, mapel: { id: 2 }, kelas: { id: 4 } }]) as typeof originals.findPairs;
     db.jenisUjian.findUnique = (async () => ({ id: 5, nama: 'Sumatif' })) as typeof originals.findType;
     const question = { tipeSoal: 'ESSAY', pertanyaan: 'Jelaskan.', isi: { poinEssay: 8 }, pilihanOpsi: null, kunciJawaban: null, bobot: 100 };
-    const scope = { id: 7, OR: [{ guruId: 3 }, { guru: { role: 'admin' }, OR: [{ mapelId: 2, kelasId: { in: [4] }, kelasTujuan: { every: { id: { in: [4] } } } }] }] };
+    const scope = { id: 7, OR: [{ guruId: 3 }, { AND: [{ OR: [{ guru: { role: 'admin' } }, { guruId: null }] }], OR: [{ mapelId: 2, kelasId: { in: [4] }, kelasTujuan: { every: { id: { in: [4] } } } }] }] };
     const schedule = { waktuMulai: '2099-05-01T01:00:00.000Z', waktuSelesai: '2099-05-01T03:00:00.000Z' };
     const stored = { durasiMenit: 60, diarsipkanPada: null as Date | null, waktuMulai: new Date(0), waktuSelesai: new Date(1),
         _count: { pengerjaan: 0, jawaban: 0, kegiatan: 0 } };

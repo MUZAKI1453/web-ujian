@@ -1,5 +1,5 @@
 import { primaryClass } from '../../components/ui/styles';
-import { Archive, ArchiveRestore, ArrowLeft, ArrowRight, BarChart3, BookOpen, CalendarDays, ClipboardList, Clock3, Copy, Eye, FilePenLine, GraduationCap, Laptop, Plus, Search, SquarePen, Trash2, UploadCloud, Users, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, ArrowRight, BarChart3, BookOpen, CalendarDays, ClipboardList, Clock3, Copy, Eye, FilePenLine, GraduationCap, Laptop, Plus, Search, SquarePen, Trash2, Undo2, UploadCloud, Users, X } from 'lucide-react';
 import { ExamListHeader, PortalHeader, PortalStat } from '../../components/PortalHeader';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { backLayer, useBackHandler } from '../../components/ui/useBackHandler';
@@ -190,6 +190,23 @@ export default function UjianGuru({ view = 'dashboard', onNavigate }: {
         }
     }
 
+    async function withdrawExam(item: Exam) {
+        if (!await askConfirmation({
+            title: 'Tarik ujian ke draf?',
+            message: item.mapel.nama + ' · ' + item.judul + '. Siswa tidak lagi melihat ujian ini sampai diterbitkan kembali, dan tokennya berganti. Hanya bisa selama belum ada siswa yang mulai.',
+            confirmLabel: 'Tarik ke Draf', tone: 'warning'
+        })) return;
+        setBusy(true); setError(''); setNotice('');
+        try {
+            const { data } = await api.post<ExamDetail>('/guru/ujian/' + item.id + '/tarik');
+            setExam(current => current?.id === item.id ? { ...current, ...data } : current);
+            setExams(current => current.map(row => row.id === item.id ? { ...row, draf: true } : row));
+            setPointSettings(savedPointSettings(data));
+            setNotice('Ujian ditarik ke draf. Perbaiki lewat Edit Ujian, lalu terbitkan kembali.');
+        } catch (err) { setError(errorMessage(err)); }
+        finally { setBusy(false); }
+    }
+
     const examId = exam?.id;
     const refreshQuestions = useCallback(async () => {
         if (!examId) return;
@@ -287,6 +304,7 @@ export default function UjianGuru({ view = 'dashboard', onNavigate }: {
                     }} />}
                     <ExamReviewHeader label="Preview Ujian" title={exam.mapel.nama} metadata={<ExamMetadata exam={exam} />} actions={<>
                         {assignments.some(pair => pair.mapel.id === exam.mapel.id) && <button type="button" className="ui-button ui-button-neutral-soft" onClick={() => setDuplicating(true)}><Copy size={17} aria-hidden="true" />Duplikat ke Draf</button>}
+                        {!exam.draf && !exam.diarsipkanPada && <button type="button" disabled={busy} className="ui-button ui-button-secondary" onClick={() => void withdrawExam(exam)}><Undo2 size={17} aria-hidden="true" />Tarik ke Draf</button>}
                         {exam.draf && <>
                             <button type="button" className="ui-button ui-button-success"
                                 onClick={() => { setNotice(''); setImporting(true); }}><UploadCloud size={18} aria-hidden="true" />Import</button>

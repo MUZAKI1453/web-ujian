@@ -44,6 +44,7 @@ export default function KerjakanUjian({ initial, storageKey, examId, title, exam
     const [acknowledgedViolation, setAcknowledgedViolation] = useState<number | null>(null);
     const [confirmFinish, setConfirmFinish] = useState(false);
     const [backNotice, setBackNotice] = useState(false);
+    const [extraMinutes, setExtraMinutes] = useState(0);
     const backNoticeTimer = useRef<ReturnType<typeof setTimeout>>();
     const current = useRef(initial);
     const sending = useRef(false);
@@ -100,7 +101,7 @@ export default function KerjakanUjian({ initial, storageKey, examId, title, exam
             try {
                 const { data: response } = await api.put('/siswa/ujian/' + examId + '/jawaban', {
                     attemptId: data.attemptId, versi: data.versi, jawaban: data.jawaban,
-                    kirim: data.send, antrean: data.versi > data.saved, securityEvents: data.security?.pending ?? []
+                    kirim: data.send, otomatis: data.send && data.auto === true, antrean: data.versi > data.saved, securityEvents: data.security?.pending ?? []
                 }, { timeout: 7000 });
                 if (!active) return;
                 setOffline(false);
@@ -112,7 +113,11 @@ export default function KerjakanUjian({ initial, storageKey, examId, title, exam
                 } else {
                     const latest = current.current;
                     const pending = (latest.security?.pending ?? []).filter(event => !(response.securityAck ?? []).includes(event.id));
-                    update({ ...latest, versi: Math.max(latest.versi, response.versi), saved: response.versi,
+                    const batas = typeof response.deadline === 'number' ? response.deadline : latest.deadline;
+                    // Guru menambah waktu: hitung mundur menyesuaikan, dan pengumpulan otomatis yang telanjur berjalan dibatalkan.
+                    if (batas - latest.deadline >= 30000) setExtraMinutes(Math.round((batas - latest.deadline) / 60000));
+                    const reopened = latest.send && latest.auto === true && Date.now() + latest.offset < batas;
+                    update({ ...latest, deadline: batas, send: reopened ? false : latest.send, auto: reopened ? false : latest.auto, versi: Math.max(latest.versi, response.versi), saved: response.versi,
                         savedAnswers: data.jawaban, lastSavedAt: dirty || !latest.lastSavedAt ? response.serverTime : latest.lastSavedAt,
                         // Hitungan server yang menentukan (guru dapat membatalkan pelanggaran); kejadian yang belum diterima server ditambahkan.
                         security: { count: (response.securityCount ?? latest.security?.count ?? 0) + (response.securityCount === undefined ? 0 : pending.filter(event => interruptsExam(event.reason)).length), pending, warning: latest.security?.warning } });
@@ -155,7 +160,7 @@ export default function KerjakanUjian({ initial, storageKey, examId, title, exam
     }, [examId, storageKey]);
 
     useEffect(() => {
-        if (!remain && !current.current.send && !result) update({ ...current.current, send: true, versi: current.current.versi + 1 });
+        if (!remain && !current.current.send && !result) update({ ...current.current, send: true, auto: true, versi: current.current.versi + 1 });
     }, [remain, result]);
 
     const question = attempt.soal[attempt.index];
@@ -178,7 +183,7 @@ export default function KerjakanUjian({ initial, storageKey, examId, title, exam
     function finish() {
         if (locked) return;
         setConfirmFinish(false);
-        update({ ...current.current, send: true, versi: current.current.versi + 1 });
+        update({ ...current.current, send: true, auto: false, versi: current.current.versi + 1 });
     }
 
     if (result) return <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-[var(--ui-canvas)] p-4">
@@ -286,6 +291,12 @@ export default function KerjakanUjian({ initial, storageKey, examId, title, exam
             </div>
         </header>
         {backMessage && <div className="mx-auto mt-2 w-full max-w-6xl shrink-0 px-3 sm:px-4">{backMessage}</div>}
+        {extraMinutes > 0 && !locked && <div className="mt-2 shrink-0 px-3 sm:px-4">
+            <p role="status" className="ui-notice ui-notice-success mx-auto flex max-w-6xl items-center justify-between gap-3">
+                Guru menambah waktu {extraMinutes} menit. Sisa waktu sudah disesuaikan.
+                <button type="button" className="shrink-0 font-semibold underline" onClick={() => setExtraMinutes(0)}>Mengerti</button>
+            </p>
+        </div>}
         {(storageFailed || locked) && <div className="mt-2 shrink-0 px-3 sm:px-4">
             <p role="status" className="ui-notice ui-notice-warning mx-auto max-w-6xl">
             {storageFailed ? 'Penyimpanan di perangkat gagal. Tetap buka tab dan periksa koneksi.' : !remain

@@ -91,3 +91,20 @@ Uji ulang di VPS (500 siswa, naik 50 detik, 5 menit, kumpul serentak):
 - Skenario uji lebih berat daripada ujian biasa: tiap siswa menjawab tiap ±20 detik dan semuanya mengumpulkan pada detik yang sama.
 
 Kesimpulan: pada VPS ini 500 peserta serentak tidak kehilangan jawaban dan dapat mengumpulkan, tetapi sebagian penyimpanan terasa lambat (beberapa detik). Untuk respons yang nyaman, batasi ±200–300 peserta serentak per instans atau tambah core CPU.
+
+## Hasil uji di Hostinger (24 Desember 2026)
+
+Dijalankan ke `cbt.smpipbaitussalam.sch.id` lewat alamat publik, dari dalam server Hostinger sendiri karena jalur dari laptop penguji kehilangan 20–25% paket. Jadi latensi internet siswa belum termasuk, dan semua siswa uji memakai satu alamat IP.
+
+| Skenario | Permintaan | Gagal | p50 / p95 autosave | p95 kumpulkan | Hasil |
+|---|---|---|---|---|---|
+| 100 siswa, 1 menit | 832 | 0 | 16 / 110 ms | 407 ms | Lulus |
+| 300 siswa, 1 menit | 2.603 | 0 | 14 / 45 ms | 24 ms | Lulus |
+| 500 siswa, 1 menit | 5.421 | 1.136 (`403`) | 20 / 1.321 ms | 1.494 ms | **Tidak lulus** |
+
+- Pada 500 siswa, tahap mengerjakan lancar. Kegagalan muncul saat 500 kiriman datang pada detik yang sama: 220 siswa berhasil mengumpulkan, sisanya dijawab `403` tanpa pesan. Aplikasi selalu menyertakan pesan pada `403`, jadi penolakan ini kemungkinan besar dari pembatas permintaan per alamat IP milik Hostinger.
+- Aplikasi sendiri tidak kewalahan: satu proses, 14 thread, memori di bawah 180 MB.
+- Di aplikasi sungguhan perangkat menyimpan jawaban dan mencoba lagi tiap 2,5 detik, tetapi lama pemblokiran belum diukur.
+- Penjaga aplikasi (`keepAwake`) memakai alamat server, sehingga ikut diblokir selama uji dan aplikasi berhenti sampai pengunjung berikutnya. Uji dari server sebaiknya diikuti pemeriksaan bahwa aplikasi menyala lagi.
+
+Kesimpulan: sampai 300 siswa serentak di belakang satu jaringan sekolah aman. Di atas itu, bagi per sesi dengan jam selesai berbeda.

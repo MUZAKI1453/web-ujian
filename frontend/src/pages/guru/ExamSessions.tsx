@@ -1,7 +1,7 @@
 import { useConfirmation } from '../../components/ConfirmationProvider';
 import { fieldClass, primaryClass } from '../../components/ui/styles';
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { Archive, CalendarDays, ChevronDown, LockKeyhole, Monitor, Plus, RefreshCw, RotateCcw, Save, Search, ShieldAlert, Square, UnlockKeyhole, X } from 'lucide-react';
+import { Archive, CalendarDays, ChevronDown, Clock3, LockKeyhole, Monitor, Plus, RefreshCw, RotateCcw, Save, Search, ShieldAlert, Square, UnlockKeyhole, X } from 'lucide-react';
 import Select from '../../components/ui/Select';
 import ModalOverlay from '../../components/ModalOverlay';
 import api from '../../services/api';
@@ -16,10 +16,12 @@ import { defaultExamSchedule, localDateTime } from './examDateFilter';
 type Student = { id: number; nama: string | null; username: string; role?: string };
 type Window = { token: string | null; masukBuka: boolean; waktuMulai: string; waktuSelesai: string };
 type Makeup = Window & { id: number; peserta: { siswaId: number; siswa: Student }[] };
-type Attempt = { id: number; siswaId: number; sesiSusulanId: number | null; mulai: string; batasWaktu: string; waktuKirim: string | null; siswa: Student };
+type Attempt = { id: number; siswaId: number; sesiSusulanId: number | null; mulai: string; batasWaktu: string; tambahanMenit: number; waktuKirim: string | null; diterimaOffline: string | null; siswa: Student };
 type Answer = { siswaId: number; totalNilai: string; waktuSubmit: string; siswa: Student };
 type Sessions = Window & { profil: ExamProfile; durasiMenit: number; jadwalTerkunci: boolean; kelas: { users: Student[] }; pesertaUjiCoba: Student[]; susulan: Makeup[]; pengerjaan: Attempt[]; jawaban: Answer[];
     bobotKeamanan: SecurityWeights; batasPelanggaran: number;
+    tambahanWaktu: { id: number; waktu: string; alasan: string; oleh: string; menit: number; siswa: string | null }[];
+    pengerjaanDireset: { id: number; waktu: string; oleh: string; siswa: string; terisi: number; terkirim: boolean }[];
     catatanPengawas?: { id: number; teks: string; waktu: string; oleh: string }[];
     keamanan?: { id: number; siswaId: number; attemptId: number; reason: keyof typeof violationLabels; waktu: string; bobot: number; dibatalkan?: { alasan: string; waktu: string | null } | null }[] };
 
@@ -54,6 +56,7 @@ export default function ExamSessions({ examId, archived = false, archiving, onAr
     const [makeupSearch, setMakeupSearch] = useState('');
     const [chosen, setChosen] = useState<number[]>([]);
     const [cancelling, setCancelling] = useState<{ id: number; label: string; student: string } | null>(null);
+    const [extending, setExtending] = useState<{ target: { siswaId: number } | { sesi: string }; label: string; student: boolean } | null>(null);
     const url = '/guru/ujian/' + examId;
     const refresh = useCallback(async (signal?: AbortSignal) => {
         const response = await api.get<Sessions>(url + '/sesi', { signal, timeout: 10000 });
@@ -78,9 +81,9 @@ export default function ExamSessions({ examId, archived = false, archiving, onAr
         const timer = setTimeout(() => setNow(Date.now()), Math.min(Math.min(...boundaries) - current + 10, 2147483647));
         return () => clearTimeout(timer);
     }, [data, now]);
-    async function perform(action: () => Promise<unknown>) {
+    async function perform(action: () => Promise<unknown>, done = '') {
         setBusy(true); setError(''); setNotice('');
-        try { await action(); await refresh(); }
+        try { await action(); await refresh(); if (done) setNotice(done); }
         catch (err) { setError(errorMessage(err)); }
         finally { setBusy(false); }
     }
@@ -165,7 +168,26 @@ export default function ExamSessions({ examId, archived = false, archiving, onAr
                 </li>)}</ul>
             </div>}
         </details>
-        {error && !making && !rescheduling && !cancelling && <p role="alert" className="ui-notice ui-notice-error">{error}</p>}
+        {data.tambahanWaktu.length > 0 && <details className="ui-card space-y-3 p-4">
+            <summary className="cursor-pointer font-semibold">Riwayat tambahan waktu · {data.tambahanWaktu.length}</summary>
+            <ul className="space-y-2 text-sm">{data.tambahanWaktu.map(item => <li key={item.id} className="rounded-lg bg-slate-50 p-3">
+                <p className="break-words"><strong>+{item.menit} menit</strong> · {item.siswa ?? 'Seluruh sesi'} · {item.alasan}</p>
+                <p className="mt-1 text-xs text-slate-500">{item.oleh} · {formatted(item.waktu)}</p>
+            </li>)}</ul>
+        </details>}
+        {data.pengerjaanDireset.length > 0 && <details className="ui-card space-y-3 p-4">
+            <summary className="cursor-pointer font-semibold">Pengerjaan yang direset · {data.pengerjaanDireset.length}</summary>
+            <p className="text-sm text-slate-600">Jawaban lama masih tersimpan dan bisa dikembalikan selama siswa belum mulai mengerjakan lagi.</p>
+            <ul className="space-y-2 text-sm">{data.pengerjaanDireset.map(item => <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-50 p-3">
+                <div className="min-w-0"><p className="break-words font-semibold">{item.siswa}</p>
+                    <p className="mt-1 text-xs text-slate-500">{item.terisi} jawaban, {item.terkirim ? 'sudah dikumpulkan' : 'belum dikumpulkan'} · direset {item.oleh} · {formatted(item.waktu)}</p></div>
+                {!archived && <button type="button" disabled={busy} className="ui-button ui-button-secondary bg-white" onClick={async () => {
+                    if (await askConfirmation({ title: 'Pulihkan pengerjaan?', message: `Jawaban lama ${item.siswa} dikembalikan seperti sebelum direset.`, confirmLabel: 'Pulihkan', tone: 'info' }))
+                        void perform(async () => { await api.post(url + '/reset/' + item.id + '/pulihkan'); }, 'Pengerjaan ' + item.siswa + ' dipulihkan.');
+                }}>Pulihkan</button>}
+            </li>)}</ul>
+        </details>}
+        {error && !making && !rescheduling && !cancelling && !extending && <p role="alert" className="ui-notice ui-notice-error">{error}</p>}
         {notice && <p role="status" className="ui-notice ui-notice-success">{notice}</p>}
         {renderHeader(!archived && <>
             <button type="button" disabled={busy || archiving || !eligible.length} title={eligible.length ? 'Tambah sesi susulan' : 'Tidak ada peserta yang dapat ditambahkan ke sesi susulan'} className={primaryClass} onClick={() => { setError(''); setChosen([]); setMakeupSearch(''); setMaking(defaultExamSchedule(data.durasiMenit)); }}><Plus size={17} aria-hidden="true" />Sesi Susulan</button>
@@ -215,6 +237,7 @@ export default function ExamSessions({ examId, archived = false, archiving, onAr
                     <button type="button" disabled={busy} className="ui-button ui-button-secondary bg-white" onClick={() => controls(session.masukBuka ? 'tutup' : 'buka')}>
                         {session.masukBuka ? <LockKeyhole size={16} aria-hidden="true" /> : <UnlockKeyhole size={16} aria-hidden="true" />}{session.masukBuka ? 'Tutup Akses' : 'Buka Akses'}
                     </button>
+                    {status === 'Berlangsung' && !archived && <button type="button" disabled={busy} className="ui-button ui-button-secondary bg-white" onClick={() => { setError(''); setExtending({ target: { sesi: session.key }, label: session.title, student: false }); }}><Clock3 size={16} aria-hidden="true" />Tambah Waktu</button>}
                     {status === 'Berlangsung' && <button type="button" disabled={busy} className="ui-button border border-red-200 bg-red-50 text-red-700 hover:bg-red-100" onClick={() => void controls('akhiri')}><Square size={15} aria-hidden="true" />Akhiri Sesi</button>}
                     </>}
                 </div>}
@@ -233,7 +256,7 @@ export default function ExamSessions({ examId, archived = false, archiving, onAr
             {!visible.length ? <p className="p-8 text-center text-sm text-slate-500">{participants.length ? 'Tidak ada peserta yang cocok.' : 'Belum ada peserta di sesi ini.'}</p> : <div className="overflow-x-auto">
                 <table className="ui-table"><thead><tr>{['Siswa', 'Status', 'Keamanan', 'Nilai', 'Aksi'].map(label => <th key={label} scope="col" className="whitespace-nowrap">{label}</th>)}</tr></thead>
                     <tbody>{visible.map(({ student, attempt, answer, state, violations }) => <tr key={student.id}>
-                        <td><span className="block font-semibold text-slate-800">{student.nama || student.username}</span><span className="text-xs text-slate-500">NIS {student.username}</span></td><td>{badge(state)}</td>
+                        <td><span className="block font-semibold text-slate-800">{student.nama || student.username}</span><span className="text-xs text-slate-500">NIS {student.username}</span></td><td>{badge(state)}{!!attempt?.tambahanMenit && <span className="mt-1 block whitespace-nowrap text-xs text-slate-500">+{attempt.tambahanMenit} menit, sampai {date.format(new Date(attempt.batasWaktu))}</span>}</td>
                         <td>{violations.length ? <details className="group min-w-36">
                             <summary className="monitor-session-summary flex min-h-10 cursor-pointer list-none items-center gap-2 text-yellow-900"><ShieldAlert size={16} aria-hidden="true" /><span className="text-xs font-semibold">Risiko {violations.reduce((sum, item) => sum + (item.dibatalkan ? 0 : item.bobot), 0)} · {violations.filter(item => !item.dibatalkan).length} kejadian{violations.some(item => item.dibatalkan) && ` · ${violations.filter(item => item.dibatalkan).length} dibatalkan`}</span><ChevronDown size={14} className="transition-transform group-open:rotate-180" aria-hidden="true" /></summary>
                             <ul className="mt-2 space-y-2 rounded-lg border border-yellow-200 bg-yellow-50 p-3 text-xs">{violations.map(item => <li key={item.id}>
@@ -245,9 +268,12 @@ export default function ExamSessions({ examId, archived = false, archiving, onAr
                             </li>)}</ul>
                         </details> : <span className="text-xs text-slate-500">{attempt ? 'Risiko 0' : '—'}</span>}</td>
                         <td className="font-semibold tabular-nums">{answer ? Number(answer.totalNilai) : '—'}</td>
-                        <td>{!archived && (attempt || answer) && <button type="button" disabled={busy} title="Reset pengerjaan" aria-label={'Reset pengerjaan ' + (student.nama || student.username)} className="grid size-10 place-items-center rounded-lg border border-red-200 bg-red-50 text-red-600 hover:bg-red-100 disabled:opacity-40" onClick={async () => {
-                            if (await askConfirmation({ title: 'Reset pengerjaan?', message: `Pengerjaan dan jawaban ${student.nama || student.username} akan dihapus.`, confirmLabel: 'Reset Pengerjaan', tone: 'danger' })) void perform(() => api.delete(url + '/pengerjaan/' + student.id));
-                        }}><RotateCcw size={17} aria-hidden="true" /></button>}</td>
+                        <td><div className="flex gap-2">{!archived && attempt && !attempt.waktuKirim && !attempt.diterimaOffline && !answer && <button type="button" disabled={busy} title="Tambah waktu" aria-label={'Tambah waktu ' + (student.nama || student.username)}
+                            className="grid size-10 place-items-center rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40"
+                            onClick={() => { setError(''); setExtending({ target: { siswaId: student.id }, label: student.nama || student.username, student: true }); }}><Clock3 size={17} aria-hidden="true" /></button>}
+                        {!archived && (attempt || answer) && <button type="button" disabled={busy} title="Reset pengerjaan" aria-label={'Reset pengerjaan ' + (student.nama || student.username)} className="grid size-10 place-items-center rounded-lg border border-red-200 bg-red-50 text-red-600 hover:bg-red-100 disabled:opacity-40" onClick={async () => {
+                            if (await askConfirmation({ title: 'Reset pengerjaan?', message: `Pengerjaan dan jawaban ${student.nama || student.username} dikosongkan agar bisa mulai dari awal. Salinannya disimpan dan bisa dipulihkan selama siswa belum mulai lagi.`, confirmLabel: 'Reset Pengerjaan', tone: 'danger' })) void perform(() => api.delete(url + '/pengerjaan/' + student.id));
+                        }}><RotateCcw size={17} aria-hidden="true" /></button>}</div></td>
                     </tr>)}</tbody>
                 </table>
             </div>}
@@ -274,6 +300,29 @@ export default function ExamSessions({ examId, archived = false, archiving, onAr
                 <div className="flex justify-end gap-2">
                     <button type="button" disabled={busy} className="ui-button ui-button-secondary" onClick={() => setCancelling(null)}>Batal</button>
                     <button type="submit" disabled={busy} className={primaryClass}>Batalkan Pelanggaran</button>
+                </div>
+            </form>
+        </ModalOverlay>}
+        {extending && <ModalOverlay label="Tambah waktu" onClose={() => { if (!busy) setExtending(null); }}>
+            <form className="ui-dialog-panel max-w-lg space-y-4" onSubmit={event => {
+                event.preventDefault();
+                const form = new FormData(event.currentTarget);
+                const menit = Number(form.get('menit'));
+                void perform(async () => {
+                    await api.post(url + '/tambah-waktu', { ...extending.target, menit, alasan: String(form.get('alasan') ?? '') });
+                    setExtending(null);
+                }, `Waktu ${extending.label} ditambah ${menit} menit.`);
+            }}>
+                <h3 className="flex items-center gap-2 text-lg font-bold"><Clock3 size={20} className="text-blue-700" aria-hidden="true" />Tambah waktu</h3>
+                {error && <p role="alert" className="ui-notice ui-notice-error">{error}</p>}
+                <p className="text-sm text-slate-600">{extending.label}. {extending.student ? 'Hanya siswa ini yang mendapat tambahan, dan boleh melewati jam selesai sesi.' : 'Jam selesai sesi mundur, dan semua siswa yang sedang mengerjakan mendapat tambahan yang sama.'} Layar siswa menyesuaikan dalam setengah menit.</p>
+                <label className="ui-label block">Tambahan (menit)<input name="menit" type="number" min="1" max="180" step="1" required defaultValue={10} className={fieldClass} /></label>
+                <label className="ui-label block">Alasan
+                    <textarea name="alasan" required minLength={5} maxLength={300} rows={2} className={fieldClass} placeholder="Contoh: listrik padam 10 menit." />
+                </label>
+                <div className="flex justify-end gap-2">
+                    <button type="button" disabled={busy} className="ui-button ui-button-secondary" onClick={() => setExtending(null)}>Batal</button>
+                    <button type="submit" disabled={busy} className={primaryClass}>{busy ? 'Menyimpan…' : 'Tambah Waktu'}</button>
                 </div>
             </form>
         </ModalOverlay>}
